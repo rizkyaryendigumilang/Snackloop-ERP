@@ -517,10 +517,8 @@ function sendCustomerDebtReminder(custParam) {
         return;
     }
 
-    const bizName = appSettings.bizName || 'SnackLoop ERP';
-    const bankName = appSettings.bankName || 'BCA';
+    const bizName = appSettings.businessName || 'SnackLoop ERP';
     const bankAccount = appSettings.bankAccount || '-';
-    const bankHolder = appSettings.bankHolder || bizName;
 
     let msg = `Halo Kak *${canonicalCustName}*,\n\n`;
     msg += `Kami dari *${bizName}* ingin menginformasikan rincian nota/pesanan yang masih belum lunas sbb:\n\n`;
@@ -534,9 +532,7 @@ function sendCustomerDebtReminder(custParam) {
     msg += `\n*TOTAL TAGIHAN: Rp ${totalUnpaid.toLocaleString('id-ID')}*\n\n`;
     if (bankAccount && bankAccount !== '-') {
         msg += `Pembayaran dapat ditransfer ke:\n`;
-        msg += `Bank: *${bankName}*\n`;
-        msg += `No. Rekening: *${bankAccount}*\n`;
-        msg += `Atas Nama: *${bankHolder}*\n\n`;
+        msg += `*${bankAccount}*\n\n`;
     }
     msg += `Mohon konfirmasi jika sudah melakukan pembayaran/transfer. Terima kasih banyak atas kerjasamanya! 🙏`;
 

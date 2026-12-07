@@ -425,17 +425,23 @@ async function loadDataFromCloud() {
             ? supabaseClient.from('expenses').select('*').order('date', { ascending: false })
             : Promise.resolve({ data: [] });
 
+        const STAFF_TRX_COLS = 'id, month_key, date, customer, item_name, source, batch, qty, sell, total_sell, status, notes, extra_cost, extra_cost_note, due_date';
         const trxQuery = isSuperAdmin
             ? supabaseClient.from('transactions').select('*').order('date', { ascending: false })
-            : supabaseClient.from('transactions')
-                .select('id, month_key, date, customer, item_name, source, batch, qty, sell, total_sell, status, notes, extra_cost, extra_cost_note')
-                .order('date', { ascending: false });
+            : supabaseClient.from('view_staff_transactions').select('*').order('date', { ascending: false })
+                .then(r => (!r.error ? r : supabaseClient.from('transactions').select(STAFF_TRX_COLS).order('date', { ascending: false })))
+                .then(r => (!r.error ? r : supabaseClient.from('transactions').select('id, month_key, date, customer, item_name, source, batch, qty, sell_price, total_sell, status, notes, extra_cost, extra_cost_note').order('date', { ascending: false })));
 
         const masterQuery = isSuperAdmin
             ? supabaseClient.from('master').select('*').order('name', { ascending: true })
-            : supabaseClient.from('master').select('id, name, source, sell, agent_id').order('name', { ascending: true });
+            : supabaseClient.from('view_staff_master').select('*').order('name', { ascending: true })
+                .then(r => (!r.error ? r : supabaseClient.from('master').select('id, name, source, sell, agent_id').order('name', { ascending: true })));
 
-        const repackQuery = supabaseClient.from('repack').select('*').order('id', { ascending: false }).catch(() => supabaseClient.from('repack').select('*'));
+        const repackQuery = (isSuperAdmin
+            ? supabaseClient.from('repack').select('*').order('id', { ascending: false })
+            : supabaseClient.from('view_staff_repack').select('*').order('id', { ascending: false })
+                .then(r => (!r.error ? r : supabaseClient.from('repack').select('id, date, name, sell_target, initial_qty, remaining_qty').order('id', { ascending: false }))))
+            .catch(() => supabaseClient.from('repack').select('*'));
 
         const [resAgent, resMaster, resCust, resRepack, resTrx, resExp, resUsers, resInv, resHistory, resReturns, resJastip] = await Promise.all([
             supabaseClient.from('agents').select('*').order('name', { ascending: true }),
@@ -498,7 +504,10 @@ async function loadDataFromCloud() {
             repackData = resRepack.data.map(r => isSuperAdmin ? r : { ...r, modal_per_pcs: 0 });
         }
         if (isSuperAdmin && resExp && !resExp.error && Array.isArray(resExp.data)) {
-            expenseData = resExp.data;
+            expenseData = resExp.data.map(e => ({
+                ...e,
+                description: e.description || e.notes || '-'
+            }));
         }
         if (isSuperAdmin && resUsers && !resUsers.error && Array.isArray(resUsers.data)) {
             userData = resUsers.data;
@@ -529,6 +538,7 @@ async function loadDataFromCloud() {
                     sell: Number(t.sell ?? t.sell_price) || 0,
                     totalSell: Number(t.total_sell) || 0,
                     status: t.status,
+                    dueDate: t.due_date || null,
                     profitPerItem: isSuperAdmin ? (Number(t.profit_per_item ?? t.profit) || 0) : 0,
                     notes: t.notes || '-'
                 };
@@ -553,8 +563,7 @@ async function loadDataFromCloud() {
 }
 
 function getCurrentMonthKey(dateObj) { 
-    const months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]; 
-    return `${months[dateObj.getMonth()]} ${dateObj.getFullYear()}`; 
+    return `${MONTH_NAMES[dateObj.getMonth()]} ${dateObj.getFullYear()}`; 
 }
 
 function switchTab(tabId) {
@@ -674,6 +683,7 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
                 totalModal: isSuperAdmin ? (Number(t.total_modal) || 0) : 0,
                 profit: isSuperAdmin ? (Number(t.profit) || 0) : 0,
                 status: t.status,
+                dueDate: t.due_date || null,
                 notes: t.notes || '-',
                 extraCost: Number(t.extra_cost) || 0,
                 extraCostNote: t.extra_cost_note || '-'
@@ -697,7 +707,11 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
         const from = (safePage - 1) * safePageSize;
         const to = from + safePageSize - 1;
 
-        let query = supabaseClient.from('transactions').select('*', { count: 'exact' });
+        const selectCols = isSuperAdmin ? '*' : 'id, month_key, date, customer, item_name, source, batch, qty, sell, total_sell, status, notes, extra_cost, extra_cost_note, due_date';
+        let query = supabaseClient.from(isSuperAdmin ? 'transactions' : 'view_staff_transactions').select('*', { count: 'exact' });
+        if (!isSuperAdmin) {
+            query = supabaseClient.from('transactions').select(selectCols, { count: 'exact' });
+        }
         if (monthKey && monthKey !== 'all') {
             query = query.eq('month_key', monthKey);
         }
@@ -720,11 +734,12 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
             source: t.source,
             batch: t.batch,
             qty: Number(t.qty) || 0,
-            buy: isSuperAdmin ? (Number(t.buy) || 0) : 0,
-            sell: Number(t.sell) || 0,
+            buy: isSuperAdmin ? (Number(t.buy ?? t.buy_price) || 0) : 0,
+            sell: Number(t.sell ?? t.sell_price) || 0,
             totalSell: Number(t.total_sell) || 0,
             totalModal: isSuperAdmin ? (Number(t.total_modal) || 0) : 0,
             status: t.status,
+            dueDate: t.due_date || null,
             notes: t.notes || '-',
             extraCost: Number(t.extra_cost) || 0,
             extraCostNote: t.extra_cost_note || '-'

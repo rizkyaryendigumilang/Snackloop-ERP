@@ -167,7 +167,12 @@ runTest('Verify core unit logic (month sorting, WA phone normalization, local da
 
   // Test parseMonthKey & sortMonthKeys
   assert.strictEqual(sandbox.parseMonthKey('Jan 2026'), 2026 * 12 + 0);
+  assert.strictEqual(sandbox.parseMonthKey('May 2026'), 2026 * 12 + 4);
+  assert.strictEqual(sandbox.parseMonthKey('Agustus 2026'), 2026 * 12 + 7);
+  assert.strictEqual(sandbox.parseMonthKey('Agt 2026'), 2026 * 12 + 7);
+  assert.strictEqual(sandbox.parseMonthKey('Oct 2026'), 2026 * 12 + 9);
   assert.strictEqual(sandbox.parseMonthKey('Nov 2026'), 2026 * 12 + 10);
+  assert.strictEqual(sandbox.parseMonthKey('December 2025'), 2025 * 12 + 11);
   const unsorted = ['Nov 2026', 'Mar 2026', 'Des 2025', 'Apr 2026'];
   assert.deepStrictEqual(Array.from(sandbox.sortMonthKeys(unsorted, true)), ['Des 2025', 'Mar 2026', 'Apr 2026', 'Nov 2026']);
   assert.deepStrictEqual(Array.from(sandbox.sortMonthKeys(unsorted, false)), ['Nov 2026', 'Apr 2026', 'Mar 2026', 'Des 2025']);
@@ -1284,10 +1289,122 @@ runTest('Verify Number Flow Architecture, Accessibility, Rolling Ribbons & Forma
   assert(!/number-flow[^{]*\{[^}]*transition\s*:[^;]*\ball\b/i.test(css), 'Number flow must never use transition: all');
 });
 
-console.log(`\nResults: ${passedTests}/${totalTests} tests passed.`);
-if (process.exitCode) {
-  console.error('Test suite failed!');
-  process.exit(1);
-} else {
-  console.log('All tests passed successfully!');
-}
+// TEST 27: Verify Schema Alignment, Outbox Sync Bug Fixes & Settings Property Consistency
+(async function runSchemaAndSyncTests() {
+  totalTests++;
+  process.stdout.write(`TEST ${totalTests}: Verify Schema Alignment, Outbox Sync Bug Fixes & Settings Property Consistency ... `);
+  try {
+    const assert = require('assert');
+    const vm = require('vm');
+    const outboxCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '04-outbox.js'), 'utf8');
+    const authCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '06-auth.js'), 'utf8');
+    const usersCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '08-users.js'), 'utf8');
+    const masterCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '09-master.js'), 'utf8');
+    const trxCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '11-transactions.js'), 'utf8');
+    const returnsCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '13-returns.js'), 'utf8');
+    const jastipCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '13b-jastip.js'), 'utf8');
+    const alignSql = fs.readFileSync(path.join(rootDir, 'database', 'fix_schema_alignment.sql'), 'utf8');
+    const authSql = fs.readFileSync(path.join(rootDir, 'database', 'rpc_secure_auth.sql'), 'utf8');
+    const rpcSql = fs.readFileSync(path.join(rootDir, 'database', 'rpc_atomic_sales.sql'), 'utf8');
+
+    // 1. SQL alignment & RPC integrity
+    assert.strictEqual(alignSql.includes('ADD COLUMN IF NOT EXISTS due_date'), true);
+    assert.strictEqual(alignSql.includes('ADD COLUMN IF NOT EXISTS description'), true);
+    assert.strictEqual(alignSql.includes('ADD COLUMN IF NOT EXISTS product_name'), true);
+    assert.strictEqual(alignSql.includes('ADD COLUMN IF NOT EXISTS landed_cost_per_item'), true);
+    assert.strictEqual(authSql.includes('admin_kiky'), false, 'rpc_secure_auth.sql must not retain admin_kiky');
+    assert.strictEqual(rpcSql.includes("p_trx->>'due_date'"), true);
+
+    // 2. Module bug fixes
+    assert.strictEqual(usersCode.includes('processOutbox('), false, '08-users.js must call syncOutboxQueue instead of processOutbox');
+    assert.strictEqual(usersCode.includes('syncOutboxQueue()'), true);
+    assert.strictEqual(masterCode.includes('appSettings.bizName'), false);
+    assert.strictEqual(trxCode.includes('appSettings.bizName'), false);
+    assert.strictEqual(authCode.includes('dueDate: t.due_date'), true);
+    assert.strictEqual(returnsCode.includes('isUpdate: true'), false);
+    assert.strictEqual(jastipCode.includes('profitPerItem: computed.profitPerItem'), false);
+
+    // 3. Runtime behavior tests on Outbox sync helpers
+    const calls = [];
+    const makeChain = (tbl, op, payload) => ({
+      eq(col, val) { calls.push({ tbl, op, payload, eq: [col, val] }); return Promise.resolve({ data: [{ id: 99 }], error: null }); },
+      select() {
+        calls.push({ tbl, op, payload });
+        if (tbl === 'expenses' && payload[0] && 'description' in payload[0]) {
+          return Promise.resolve({ data: null, error: { code: 'PGRST204', message: 'missing description' } });
+        }
+        return Promise.resolve({ data: [{ id: 99 }], error: null });
+      },
+      then(resolve) { calls.push({ tbl, op, payload }); return Promise.resolve({ data: [], error: null }).then(resolve); }
+    });
+    const sandbox = {
+      console, Promise, Array, Object, String, Number, Boolean, Date, Math, Set, Map, JSON,
+      setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
+      navigator: { onLine: true },
+      window: { addEventListener: () => {} },
+      document: { addEventListener: () => {}, getElementById: () => null },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      invoiceData: [{ id: 'inv_1', invoice_number: 'INV-1', customer_name: 'A', date: '2026-11-20', total_amount: 1000, status: 'Lunas' }],
+      transactionData: { 'Nov 2026': [{ id: 'trx_1', date: '2026-11-20', customer: 'A', itemName: 'Item' }] },
+      repackData: [],
+      auditLogData: [],
+      supabaseClient: {
+        from: (tbl) => ({
+          insert: (p) => makeChain(tbl, 'insert', p),
+          update: (p) => makeChain(tbl, 'update', p),
+          upsert: (p) => makeChain(tbl, 'upsert', p),
+          delete: () => makeChain(tbl, 'delete', null)
+        }),
+        rpc: async (name) => {
+          calls.push({ rpc: name });
+          return { data: { success: true, trx_id: 501, inv_id: 701 }, error: null };
+        }
+      },
+      saveCacheToLocal: () => {},
+      updateNetworkStatus: () => {},
+      renderTransactionsForActiveSheet: () => {}
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(outboxCode, sandbox);
+
+    await sandbox.syncInvoicePayloadToCloud({ invoice_number: 'INV-1', total_amount: 5000, status: 'Belum Lunas', isUpdate: true });
+    assert.strictEqual(calls.some(c => c.tbl === 'invoices' && c.op === 'update'), true, 'isUpdate: true must trigger invoices.update');
+    assert.strictEqual(calls.some(c => c.tbl === 'invoices' && c.op === 'insert'), false, 'isUpdate: true must not trigger invoices.insert');
+
+    await sandbox.insertExpenseToCloud({ date: '2026-12-01', description: 'Bensin', amount: 20000 });
+    assert.strictEqual(calls.some(c => c.tbl === 'expenses' && c.op === 'insert' && c.payload[0].notes === 'Bensin'), true, 'Expenses fallback must persist notes');
+
+    await sandbox.upsertJastipToCloud({ id: 'JST-1', customer_name: 'Ana', item_name: 'Snack', profitPerItem: 15000 });
+    const jCall = calls.find(c => c.tbl === 'jastip_orders' && c.op === 'upsert');
+    assert.strictEqual('profitPerItem' in jCall.payload[0], false, 'upsertJastipToCloud must strip camelCase profitPerItem');
+
+    await sandbox.syncSingleOutboxItem({
+      type: 'INSERT_TRANSACTION',
+      payload: { transaction: { date: '2026-11-20', customer: 'A', item_name: 'Item' }, invoice: { invoice_number: 'INV-1' } }
+    });
+    assert.strictEqual(sandbox.transactionData['Nov 2026'][0].id, 501, 'RPC trx_id must reconcile offline transaction id');
+    assert.strictEqual(sandbox.invoiceData[0].id, 701, 'RPC inv_id must reconcile offline invoice id');
+
+    calls.length = 0;
+    await sandbox.syncSingleOutboxItem({
+      type: 'UPDATE_TRANSACTION_STATUS',
+      payload: { id: 501, status: 'Lunas', totalModal: 500, profitPerItem: 200, profit: 200, invSync: { action: 'update', inv: { id: 701, total_amount: 1000, status: 'Lunas' } } }
+    });
+    assert.strictEqual(calls.some(c => c.tbl === 'invoices' && c.op === 'update'), true, 'UPDATE_TRANSACTION_STATUS must sync invoice to cloud');
+
+    console.log('PASSED [OK]');
+    passedTests++;
+  } catch (err) {
+    console.log('FAILED [FAIL]');
+    console.error(`  Error: ${err.message}\n  Stack: ${err.stack}`);
+    process.exitCode = 1;
+  }
+
+  console.log(`\nResults: ${passedTests}/${totalTests} tests passed.`);
+  if (process.exitCode) {
+    console.error('Test suite failed!');
+    process.exit(1);
+  } else {
+    console.log('All tests passed successfully!');
+  }
+})();

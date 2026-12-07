@@ -473,8 +473,7 @@ function copyJastipBroadcastTemplate() {
     const rateInfo = DEFAULT_EXCHANGE_RATES[curr] || DEFAULT_EXCHANGE_RATES.IDR;
     const priceValas = document.getElementById('calc-price-valas')?.value || '0';
     const sellPrice = document.getElementById('calc-out-price')?.innerText || 'Rp 0';
-    const rawBizPhone = (typeof appSettings !== 'undefined' && appSettings && appSettings.whatsappPhone) ? appSettings.whatsappPhone : '628123456789';
-    const bizPhone = (typeof normalizeWaPhone === 'function') ? normalizeWaPhone(rawBizPhone, '628123456789') : rawBizPhone;
+    const bizPhone = normalizeWaPhone(appSettings?.whatsappPhone, '628123456789');
     const bizName = (typeof appSettings !== 'undefined' && appSettings && appSettings.businessName) ? appSettings.businessName : 'SnackLoop';
 
     const text = `*OPEN JASTIP ${rateInfo.name.toUpperCase()}*\n` +
@@ -700,7 +699,6 @@ function saveJastipOrder(e) {
         selling_price_per_item: computed.sellingPricePerItem,
         total_selling_price: computed.totalSellingPrice,
         total_net_profit: computed.totalNetProfit,
-        profitPerItem: computed.profitPerItem,
         dp_amount: dpAmount,
         dp_status: dpStatus,
         remaining_payment: Math.max(0, computed.totalSellingPrice - dpAmount),

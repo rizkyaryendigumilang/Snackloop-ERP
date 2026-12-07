@@ -511,26 +511,16 @@ function showNotification(title, message, type = 'success') {
 }
 
 // ======================= CHRONOLOGICAL MONTH PARSING & SORTING ======================= //
-const INDO_MONTHS_MAP = {
-    'Jan': 0, 'Januari': 0, 'January': 0,
-    'Feb': 1, 'Februari': 1, 'February': 1,
-    'Mar': 2, 'Maret': 2, 'March': 2,
-    'Apr': 3, 'April': 3,
-    'Mei': 4, 'May': 4,
-    'Jun': 5, 'Juni': 5, 'June': 5,
-    'Jul': 6, 'Juli': 6, 'July': 6,
-    'Agu': 7, 'Agt': 7, 'Agustus': 7, 'Aug': 7, 'August': 7,
-    'Sep': 8, 'September': 8,
-    'Okt': 9, 'Oct': 9, 'Oktober': 9, 'October': 9,
-    'Nov': 10, 'November': 10,
-    'Des': 11, 'Dec': 11, 'Desember': 11, 'December': 11
-};
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const MONTH_ALIAS_MAP = { may: 4, agt: 7, aug: 7, oct: 9, dec: 11 };
 
 function parseMonthKey(mk) {
     if (!mk || typeof mk !== 'string') return 0;
     const parts = mk.trim().split(/\s+/);
     if (parts.length < 2) return 0;
-    const m = INDO_MONTHS_MAP[parts[0]] !== undefined ? INDO_MONTHS_MAP[parts[0]] : 0;
+    const p = parts[0].toLowerCase().slice(0, 3);
+    let m = MONTH_NAMES.findIndex(name => name.toLowerCase() === p);
+    if (m === -1) m = MONTH_ALIAS_MAP[p] ?? 0;
     const y = parseInt(parts[1], 10) || 2000;
     return y * 12 + m;
 }
@@ -943,117 +933,77 @@ const AppleMotion = {
 // Sumber: https://docs.google.com/spreadsheets/d/16-y31zsM8Trtn9AhKmnU5sprM2YkfSrt9EwU98w3euY/edit?usp=sharing
 // =========================================================================
 var CANONICAL_MASTER_CATALOG = [
-    { name: "Le Mineral 600ml", buy: 50000, sell: 65000, aliases: ["le minerale 600ml"] },
-    { name: "Le Mineal 330ml", buy: 42000, sell: 55000, aliases: ["le minerale 330ml", "le mineral 330ml"] },
-    { name: "Le Mineral 1500ml", buy: 52000, sell: 70000, aliases: ["le minerale 1500ml"] },
-    { name: "Vit Mineral 550ml", buy: 36000, sell: 55000, aliases: ["vit 550ml"] },
-    { name: "Nextar Brownis", buy: 21000, sell: 23000, aliases: ["nextar brownies"] },
-    { name: "Slai o'lai Stawberry", buy: 18000, sell: 22000, aliases: ["slai olai strawberry", "slai olai stawberry", "slai o'lai strawberry"] },
-    { name: "Chocolatos", buy: 21000, sell: 25000, aliases: ["chocolatos choco"] },
-    { name: "Sari Gandum Coklat", buy: 22000, sell: 23000 },
-    { name: "Momogi Jagung", buy: 10000, sell: 17000 },
-    { name: "Momogi Keju", buy: 10000, sell: 17000 },
-    { name: "Momogi Coklat", buy: 10000, sell: 17000 },
-    { name: "Astor", buy: 18000, sell: 20000 },
-    { name: "Better", buy: 18000, sell: 20000 },
-    { name: "Better Caramel", buy: 18000, sell: 20000 },
-    { name: "Coki-Coki", buy: 19000, sell: 20000, aliases: ["coki coki", "choki choki", "choki-choki", "choki-choki stick", "choki - choki stick"] },
-    { name: "Superstar", buy: 19000, sell: 22000 },
-    { name: "Pocky Mini Size Box", buy: 26022, sell: 27000, aliases: ["pocky mini"] },
-    { name: "Sari Gandum Peanute", buy: 24273, sell: 25000, aliases: ["sari gandum peanut"] },
-    { name: "Chocolatos Mix Variant", buy: 23274, sell: 25000 },
-    { name: "SPIX Soba Renceng BBQ", buy: 12000, sell: 15000, aliases: ["spix soba"] },
-    { name: "Oishi Snack Renceng Pop Corn", buy: 20773, sell: 25000, aliases: ["oishi pop corn", "oishi popcorn"] },
-    { name: "Garuda Kacang Telur Pack", buy: 20273, sell: 25000, aliases: ["garuda kacang telur"] },
-    { name: "Slai o'lai Nanas", buy: 19523, sell: 23000, aliases: ["slai olai nanas"] },
-    { name: "Go! Egg roll", buy: 13023, sell: 17000, aliases: ["go egg roll"] },
-    { name: "Gery Wafer Roll Coconut", buy: 11733, sell: 15000, aliases: ["gery coconut"] },
-    { name: "Superco", buy: 10023, sell: 15000 },
-    { name: "Nabati AHH Long Staw", buy: 9398, sell: 15000, aliases: ["nabati ahh long straw", "nabati ahh long strawberry", "nabati ahh long staw"] },
-    { name: "Nabati AHH Long Chese", buy: 9000, sell: 15000, aliases: ["nabati ahh long cheese", "nabati ahh long chese"] },
-    { name: "Roma Malkist Keju Manis Renceng", buy: 9273, sell: 15000 },
-    { name: "Roma Malkist Original Renceng", buy: 9273, sell: 15000 },
-    { name: "Kacang Garuda Roast Renceng Bawang", buy: 9223, sell: 14000 },
-    { name: "Kacang Garuda Roast Renceng Pedas", buy: 9223, sell: 14000 },
-    { name: "Momogi Caramel", buy: 8148, sell: 17000 },
-    { name: "Momogi Rendang", buy: 8148, sell: 17000 },
-    { name: "Momogi Jagung Pedas", buy: 8148, sell: 17000 },
-    { name: "Momogi Seaweed", buy: 8148, sell: 17000 },
-    { name: "Nextar Brownis SP", buy: 18523, sell: 23000 },
-    { name: "Momogi Truffle", buy: 9000, sell: 17000 },
-    { name: "Momogi Soto Ayam", buy: 9000, sell: 17000 },
-    { name: "Ciki Chuba Balado", buy: 19346, sell: 23000, aliases: ["chuba balado"] },
-    { name: "Ciki Chuba Keju", buy: 19346, sell: 23000, aliases: ["chuba keju"] },
-    { name: "SaltCheese", buy: 10505, sell: 15000, aliases: ["salt cheese"] },
-    { name: "Mie Shorr Ayam Panggang", buy: 18000, sell: 23000, aliases: ["mie shorr"] },
-    { name: "NoriGo Pedas", buy: 22000, sell: 25000, aliases: ["norigo", "nori renceng"] },
-    { name: "Nabati Waffer Coklat", buy: 9000, sell: 15000, aliases: ["nabati wafer coklat"] },
-    { name: "Dilan Matcha", buy: 22000, sell: 25000 },
-    { name: "Nextar Chocopie", buy: 22000, sell: 25000 },
-    { name: "Stick Biscuite Nissin", buy: 9000, sell: 14000, aliases: ["stick biscuit nissin"] },
-    { name: "Soba Baldo", buy: 9000, sell: 13000, aliases: ["soba balado"] },
-    { name: "Mie Lidi (25pcs)", buy: 10000, sell: 20000, aliases: ["mie lidi"] },
-    { name: "Kripik Kaca", buy: 10000, sell: 11000 },
-    { name: "Makaroni Pedas Daun Jeruk 175 Grm", buy: 7964, sell: 8000, aliases: ["makaroni pedas daun jeruk"] },
-    { name: "Makaroni Ulir 175Grm", buy: 8234, sell: 8000, aliases: ["makaroni ulir"] },
-    { name: "Krupuk Seblak", buy: 6191, sell: 8000 },
-    { name: "Apetito Snack Stik", buy: 18000, sell: 20000 },
-    { name: "Basreng Daun Jeruk 175Grm", buy: 6000, sell: 8000, aliases: ["basreng daun jeruk"] },
-    { name: "Nextar Chocopie Staw", buy: 22000, sell: 25000, aliases: ["nextar chocopie straw", "nextar chocopie strawberry"] },
-    { name: "Chupacups", buy: 22000, sell: 25000, aliases: ["chupa chups", "chupacup"] },
-    { name: "Fruta Gummy", buy: 11000, sell: 16000 },
-    { name: "Popmie Biasa Kuah", buy: 4375, sell: 5500 },
-    { name: "Makaroni Bantet 1Kg", buy: 27788, sell: 35000 },
-    { name: "Seblak Rafael", buy: 19799, sell: 25000 },
-    { name: "Arden Blueberry", buy: 22000, sell: 25000 },
-    { name: "Floaty", buy: 10000, sell: 12000 },
-    { name: "Good Time", buy: 22000, sell: 25000 },
-    { name: "Caca", buy: 18000, sell: 23000 },
-    { name: "Cannonball", buy: 11000, sell: 20000 },
-    { name: "Bonita", buy: 22000, sell: 25000 },
-    { name: "Oreo Softcake", buy: 22000, sell: 25000 },
-    { name: "OMG Snack", buy: 18000, sell: 28000 },
-    { name: "Marie Gold", buy: 22000, sell: 25000 },
-    { name: "Makaroni Naruto (6pcs)", buy: 10000, sell: 12000, aliases: ["makaroni naruto"] },
-    { name: "Roti Aoka", buy: 9000, sell: 13000 },
-    { name: "Le Mineral 1500ml Agen Mampang", buy: 62000, sell: 70000 },
-    { name: "Le Mineral 600ml Agen Mampang", buy: 52000, sell: 65000 },
-    { name: "Cannonball Big Size", buy: 22000, sell: 26000 },
-    { name: "Popmie Biasa Kuah Mix 1 Karton 24PCs", buy: 108000, sell: 130000, aliases: ["popmie biasa kuah mix", "popmie 1 karton 24pcs"] },
-    { name: "Nice Tissu", buy: 5805, sell: 6500, aliases: ["nice tissue"] }
-];
+    ['Le Mineral 600ml', 50000, 65000, ['le minerale 600ml']],
+    ['Le Mineal 330ml', 42000, 55000, ['le minerale 330ml', 'le mineral 330ml']],
+    ['Le Mineral 1500ml', 52000, 70000, ['le minerale 1500ml']],
+    ['Vit Mineral 550ml', 36000, 55000, ['vit 550ml']],
+    ['Nextar Brownis', 21000, 23000, ['nextar brownies']],
+    ["Slai o'lai Stawberry", 18000, 22000, ['slai olai strawberry', 'slai olai stawberry', "slai o'lai strawberry"]],
+    ['Chocolatos', 21000, 25000, ['chocolatos choco']],
+    ['Sari Gandum Coklat', 22000, 23000],
+    ['Momogi Jagung', 10000, 17000], ['Momogi Keju', 10000, 17000], ['Momogi Coklat', 10000, 17000],
+    ['Astor', 18000, 20000], ['Better', 18000, 20000], ['Better Caramel', 18000, 20000],
+    ['Coki-Coki', 19000, 20000, ['coki coki', 'choki choki', 'choki-choki', 'choki-choki stick', 'choki - choki stick']],
+    ['Superstar', 19000, 22000],
+    ['Pocky Mini Size Box', 26022, 27000, ['pocky mini']],
+    ['Sari Gandum Peanute', 24273, 25000, ['sari gandum peanut']],
+    ['Chocolatos Mix Variant', 23274, 25000],
+    ['SPIX Soba Renceng BBQ', 12000, 15000, ['spix soba']],
+    ['Oishi Snack Renceng Pop Corn', 20773, 25000, ['oishi pop corn', 'oishi popcorn']],
+    ['Garuda Kacang Telur Pack', 20273, 25000, ['garuda kacang telur']],
+    ["Slai o'lai Nanas", 19523, 23000, ['slai olai nanas']],
+    ['Go! Egg roll', 13023, 17000, ['go egg roll']],
+    ['Gery Wafer Roll Coconut', 11733, 15000, ['gery coconut']],
+    ['Superco', 10023, 15000],
+    ['Nabati AHH Long Staw', 9398, 15000, ['nabati ahh long straw', 'nabati ahh long strawberry', 'nabati ahh long staw']],
+    ['Nabati AHH Long Chese', 9000, 15000, ['nabati ahh long cheese', 'nabati ahh long chese']],
+    ['Roma Malkist Keju Manis Renceng', 9273, 15000], ['Roma Malkist Original Renceng', 9273, 15000],
+    ['Kacang Garuda Roast Renceng Bawang', 9223, 14000], ['Kacang Garuda Roast Renceng Pedas', 9223, 14000],
+    ['Momogi Caramel', 8148, 17000], ['Momogi Rendang', 8148, 17000],
+    ['Momogi Jagung Pedas', 8148, 17000], ['Momogi Seaweed', 8148, 17000],
+    ['Nextar Brownis SP', 18523, 23000],
+    ['Momogi Truffle', 9000, 17000], ['Momogi Soto Ayam', 9000, 17000],
+    ['Ciki Chuba Balado', 19346, 23000, ['chuba balado']],
+    ['Ciki Chuba Keju', 19346, 23000, ['chuba keju']],
+    ['SaltCheese', 10505, 15000, ['salt cheese']],
+    ['Mie Shorr Ayam Panggang', 18000, 23000, ['mie shorr']],
+    ['NoriGo Pedas', 22000, 25000, ['norigo', 'nori renceng']],
+    ['Nabati Waffer Coklat', 9000, 15000, ['nabati wafer coklat']],
+    ['Dilan Matcha', 22000, 25000], ['Nextar Chocopie', 22000, 25000],
+    ['Stick Biscuite Nissin', 9000, 14000, ['stick biscuit nissin']],
+    ['Soba Baldo', 9000, 13000, ['soba balado']],
+    ['Mie Lidi (25pcs)', 10000, 20000, ['mie lidi']],
+    ['Kripik Kaca', 10000, 11000],
+    ['Makaroni Pedas Daun Jeruk 175 Grm', 7964, 8000, ['makaroni pedas daun jeruk']],
+    ['Makaroni Ulir 175Grm', 8234, 8000, ['makaroni ulir']],
+    ['Krupuk Seblak', 6191, 8000], ['Apetito Snack Stik', 18000, 20000],
+    ['Basreng Daun Jeruk 175Grm', 6000, 8000, ['basreng daun jeruk']],
+    ['Nextar Chocopie Staw', 22000, 25000, ['nextar chocopie straw', 'nextar chocopie strawberry']],
+    ['Chupacups', 22000, 25000, ['chupa chups', 'chupacup']],
+    ['Fruta Gummy', 11000, 16000], ['Popmie Biasa Kuah', 4375, 5500],
+    ['Makaroni Bantet 1Kg', 27788, 35000], ['Seblak Rafael', 19799, 25000],
+    ['Arden Blueberry', 22000, 25000], ['Floaty', 10000, 12000],
+    ['Good Time', 22000, 25000], ['Caca', 18000, 23000], ['Cannonball', 11000, 20000],
+    ['Bonita', 22000, 25000], ['Oreo Softcake', 22000, 25000], ['OMG Snack', 18000, 28000],
+    ['Marie Gold', 22000, 25000],
+    ['Makaroni Naruto (6pcs)', 10000, 12000, ['makaroni naruto']],
+    ['Roti Aoka', 9000, 13000],
+    ['Le Mineral 1500ml Agen Mampang', 62000, 70000], ['Le Mineral 600ml Agen Mampang', 52000, 65000],
+    ['Cannonball Big Size', 22000, 26000],
+    ['Popmie Biasa Kuah Mix 1 Karton 24PCs', 108000, 130000, ['popmie biasa kuah mix', 'popmie 1 karton 24pcs']],
+    ['Nice Tissu', 5805, 6500, ['nice tissue']]
+].map(([name, buy, sell, aliases]) => (aliases ? { name, buy, sell, aliases } : { name, buy, sell }));
 
 function getCanonicalMasterPrice(name) {
     if (!name) return null;
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
     const clean = String(name).trim().toLowerCase();
-    const cleanNorm = clean.replace(/[^a-z0-9]/g, '');
-
-    // 1. Exact match on name
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        if (item.name.toLowerCase() === clean) return item;
-    }
-    // 2. Normalized match on name
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        if (item.name.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanNorm) return item;
-    }
-    // 3. Match on aliases
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        if (Array.isArray(item.aliases)) {
-            for (const alias of item.aliases) {
-                if (alias.toLowerCase() === clean || alias.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanNorm) {
-                    return item;
-                }
-            }
-        }
-    }
-    // 4. Substring / contains match
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        const itemNorm = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (cleanNorm.includes(itemNorm) || itemNorm.includes(cleanNorm)) {
-            return item;
-        }
-    }
-    return null;
+    const cleanNorm = norm(clean);
+    return CANONICAL_MASTER_CATALOG.find(i => i.name.toLowerCase() === clean)
+        || CANONICAL_MASTER_CATALOG.find(i => norm(i.name) === cleanNorm)
+        || CANONICAL_MASTER_CATALOG.find(i => (i.aliases || []).some(a => a.toLowerCase() === clean || norm(a) === cleanNorm))
+        || CANONICAL_MASTER_CATALOG.find(i => { const n = norm(i.name); return cleanNorm.includes(n) || n.includes(cleanNorm); })
+        || null;
 }
 
 function selfHealMasterDataPrices() {
@@ -1565,15 +1515,14 @@ async function logAuditActivity(action, target, details, prevVal = null, newVal 
 
     await idbAddAuditLog(logItem);
 
-    // Kirim mutasi jika online (graceful catch jika Supabase audit_logs belum dibuat)
+    // Kirim mutasi ke Supabase audit_logs sesuai skema SQL (tanpa id string untuk kolom BIGINT IDENTITY)
     dispatchOutboxMutation('audit_logs', 'insert', {
-        id: logItem.id,
         timestamp: logItem.timestamp,
-        operator_user: logItem.user,
-        operator_role: logItem.role,
+        user: logItem.user,
+        role: logItem.role,
         action: logItem.action,
-        target_ref: logItem.target,
-        description: logItem.details
+        target: logItem.target,
+        details: logItem.details
     });
 
     if (typeof renderAuditLogsTable === 'function') {
@@ -1730,7 +1679,7 @@ async function syncRestoredStateToCloud() {
             tasks.push(supabaseClient.from('returns').upsert(returnData));
         }
         if (typeof jastipData !== 'undefined' && Array.isArray(jastipData) && jastipData.length > 0) {
-            tasks.push(supabaseClient.from('jastip_orders').upsert(jastipData));
+            tasks.push(supabaseClient.from('jastip_orders').upsert(jastipData.map(({ profitPerItem, ...rest }) => rest)));
         }
         const flatTrx = getAllTransactions().map(t => ({
             id: t.id,
@@ -1742,14 +1691,18 @@ async function syncRestoredStateToCloud() {
             qty: t.qty,
             batch: t.batch || '-',
             buy: t.buy,
+            buy_price: t.buy,
             extra_cost: t.extraCost || 0,
             extra_cost_note: t.extraCostNote || '-',
             total_modal: t.totalModal,
             sell: t.sell,
+            sell_price: t.sell,
             total_sell: t.totalSell,
             status: t.status,
+            profit: (Number(t.profitPerItem) || 0) * (Number(t.qty) || 1),
             profit_per_item: t.profitPerItem,
-            notes: t.notes || '-'
+            notes: t.notes || '-',
+            ...(t.dueDate ? { due_date: t.dueDate } : {})
         }));
         if (flatTrx.length > 0) {
             tasks.push(supabaseClient.from('transactions').upsert(flatTrx));
@@ -2069,30 +2022,66 @@ function handleSyncBadgeClick() {
 }
 
 // ----------------- EKSEKUTOR ATOMIK SATUAN (FALLBACK TAHAN BANTING) ----------------- //
+const JASTIP_CORE_COLS = ['id', 'customer_name', 'customer_phone', 'customer_address', 'delivery_courier', 'tracking_number', 'currency', 'item_name', 'item_variant', 'item_qty', 'price_valas', 'catalog_rate', 'real_rate', 'total_selling_price', 'dp_amount', 'dp_status', 'remaining_payment', 'is_booked_to_finance', 'purchase_receipt_image', 'expiry_date_note', 'status', 'total_net_profit', 'order_date', 'created_at'];
+
+async function insertExpenseToCloud(row) {
+    const res = await supabaseClient.from('expenses').insert([row]).select();
+    if (!res.error) return res;
+    // Fallback jika tabel expenses cloud memakai skema (category, notes) tanpa description
+    return supabaseClient.from('expenses').insert([{
+        date: row.date,
+        category: row.category || 'Operasional',
+        amount: row.amount,
+        notes: row.description || row.notes || '-'
+    }]).select();
+}
+
+async function upsertJastipToCloud(row) {
+    const { profitPerItem, ...clean } = row || {};
+    const res = await supabaseClient.from('jastip_orders').upsert([clean]);
+    if (!res.error) return res;
+    // Fallback jika kolom lanjutan jastip belum dimigrasikan di Supabase
+    const core = {};
+    JASTIP_CORE_COLS.forEach(k => { if (clean[k] !== undefined) core[k] = clean[k]; });
+    return supabaseClient.from('jastip_orders').upsert([core]);
+}
+
 async function syncInvoicePayloadToCloud(inv) {
     if (!inv) return;
-    const cleanRow = {
-        invoice_number: inv.invoice_number,
-        date: inv.date,
-        customer_name: inv.customer_name,
-        total_amount: inv.total_amount,
-        status: inv.status,
-        notes: inv.notes || '-'
-    };
-    if (inv.isNew === false) {
-        let q = supabaseClient.from('invoices').update({
+    const isUpdateOp = inv.isNew === false || inv.isUpdate === true;
+    if (isUpdateOp) {
+        const upObj = {
             total_amount: inv.total_amount,
-            status: inv.status
-        });
-        if (inv.id && !String(inv.id).startsWith('inv_')) {
-            q = q.eq('id', inv.id);
-        } else {
-            q = q.eq('invoice_number', inv.invoice_number);
+            status: inv.status,
+            ...(inv.due_date ? { due_date: inv.due_date } : {})
+        };
+        const matchCol = (inv.id && !String(inv.id).startsWith('inv_')) ? 'id' : 'invoice_number';
+        const matchVal = matchCol === 'id' ? inv.id : inv.invoice_number;
+        let { error } = await supabaseClient.from('invoices').update(upObj).eq(matchCol, matchVal);
+        if (error && upObj.due_date) {
+            ({ error } = await supabaseClient.from('invoices').update({ total_amount: inv.total_amount, status: inv.status }).eq(matchCol, matchVal));
         }
-        const { error } = await q;
         if (error) throw error;
     } else {
-        const { data, error } = await supabaseClient.from('invoices').insert([cleanRow]).select();
+        const cleanRow = {
+            invoice_number: inv.invoice_number,
+            date: inv.date,
+            customer_name: inv.customer_name,
+            total_amount: inv.total_amount,
+            status: inv.status,
+            ...(inv.due_date ? { due_date: inv.due_date } : {}),
+            ...(inv.notes ? { notes: inv.notes } : {})
+        };
+        let { data, error } = await supabaseClient.from('invoices').insert([cleanRow]).select();
+        if (error) {
+            ({ data, error } = await supabaseClient.from('invoices').insert([{
+                invoice_number: inv.invoice_number,
+                date: inv.date,
+                customer_name: inv.customer_name,
+                total_amount: inv.total_amount,
+                status: inv.status
+            }]).select());
+        }
         if (error) throw error;
         if (data && data.length > 0 && Array.isArray(invoiceData)) {
             const localInv = invoiceData.find(i => i.invoice_number === inv.invoice_number);
@@ -2130,12 +2119,12 @@ const OUTBOX_SIMPLE_ROUTES = {
     INSERT_MASTER: { table: 'master', op: 'insert' },
     DELETE_MASTER: { table: 'master', op: 'delete' },
     DELETE_INVOICE: { table: 'invoices', op: 'delete' },
-    UPSERT_JASTIP: { table: 'jastip_orders', op: 'upsert', softFail: true },
+    UPSERT_JASTIP: { table: 'jastip_orders', op: 'upsert' },
     DELETE_JASTIP: { table: 'jastip_orders', op: 'delete', softFail: true },
     INSERT_RETURN: { table: 'returns', op: 'insert', unwrapData: true },
     UPDATE_RETURN: { table: 'returns', op: 'update', unwrapData: true },
     DELETE_RETURN: { table: 'returns', op: 'delete', unwrapData: true },
-    INSERT_AUDIT_LOG: { table: 'audit_logs', op: 'insert', unwrapData: true }
+    INSERT_AUDIT_LOG: { table: 'audit_logs', op: 'insert', unwrapData: true, softFail: true }
 };
 
 async function syncSingleOutboxItem(item) {
@@ -2144,7 +2133,9 @@ async function syncSingleOutboxItem(item) {
         const data = (route.unwrapData && item.payload && item.payload.data) ? item.payload.data : item.payload;
         try {
             let res;
-            if (route.op === 'insert') res = await supabaseClient.from(route.table).insert([data]);
+            if (route.table === 'expenses' && route.op === 'insert') res = await insertExpenseToCloud(data);
+            else if (route.table === 'jastip_orders' && route.op === 'upsert') res = await upsertJastipToCloud(data);
+            else if (route.op === 'insert') res = await supabaseClient.from(route.table).insert([data]);
             else if (route.op === 'upsert') res = await supabaseClient.from(route.table).upsert([data]);
             else if (route.op === 'update') res = await supabaseClient.from(route.table).update(data).eq('id', data.id);
             else if (route.op === 'delete') res = await supabaseClient.from(route.table).delete().eq('id', data.id || item.payload.id);
@@ -2172,8 +2163,16 @@ async function syncSingleOutboxItem(item) {
                 });
                 if (!rpcErr && rpcRes && rpcRes.success) {
                     rpcSuccess = true;
-                    if (rpcRes.new_trx_id) {
-                        reconcileOfflineTransactionIds([{ id: rpcRes.new_trx_id, ...trxRow }]);
+                    if (masterUp && masterUp.id) {
+                        await supabaseClient.from('master').update({ stock_qty: masterUp.newStockQty }).eq('id', masterUp.id);
+                    }
+                    const newTrxId = rpcRes.trx_id || rpcRes.new_trx_id;
+                    if (newTrxId) {
+                        reconcileOfflineTransactionIds([{ id: newTrxId, ...trxRow }]);
+                    }
+                    if (rpcRes.inv_id && invPayload?.invoice_number && Array.isArray(invoiceData)) {
+                        const localInv = invoiceData.find(i => i.invoice_number === invPayload.invoice_number);
+                        if (localInv) { localInv.id = rpcRes.inv_id; saveCacheToLocal(); }
                     }
                 }
             } catch(e) {}
@@ -2252,18 +2251,27 @@ async function syncSingleOutboxItem(item) {
         await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'UPDATE_TRANSACTION_STATUS') {
         if (item.payload.id && !String(item.payload.id).startsWith('trx_')) {
-            const { error } = await supabaseClient.from('transactions')
-                .update({ status: item.payload.status })
-                .eq('id', item.payload.id);
+            const upFields = { status: item.payload.status };
+            if (item.payload.totalModal !== undefined) upFields.total_modal = item.payload.totalModal;
+            if (item.payload.profitPerItem !== undefined) {
+                upFields.profit_per_item = item.payload.profitPerItem;
+            }
+            if (item.payload.profit !== undefined) {
+                upFields.profit = item.payload.profit;
+            }
+            let { error } = await supabaseClient.from('transactions').update(upFields).eq('id', item.payload.id);
+            if (error) {
+                ({ error } = await supabaseClient.from('transactions').update({ status: item.payload.status }).eq('id', item.payload.id));
+            }
             if (error) throw error;
         }
+        await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'UPDATE_TRANSACTION') {
         if (item.payload && item.payload.id && !String(item.payload.id).startsWith('trx_')) {
-            const updateData = { ...item.payload };
-            delete updateData.id;
+            const { id: trxId, invSync, ...updateData } = item.payload;
             const { error } = await supabaseClient.from('transactions')
                 .update(updateData)
-                .eq('id', item.payload.id);
+                .eq('id', trxId);
             if (error) throw error;
         }
         await syncDailyInvoiceCloud(item.payload.invSync);
@@ -2528,8 +2536,10 @@ function dispatchOutboxMutation(table, action, payload) {
             throw new Error('Supabase client unavailable');
         }
         if (action === 'insert') {
-            const { error } = await supabaseClient.from(table).insert(Array.isArray(payload) ? payload : [payload]);
-            if (error) throw error;
+            const res = table === 'expenses'
+                ? await insertExpenseToCloud(payload)
+                : await supabaseClient.from(table).insert(Array.isArray(payload) ? payload : [payload]);
+            if (res.error) throw res.error;
         } else if (action === 'update') {
             const { error } = await supabaseClient.from(table).update(payload).eq('id', payload.id);
             if (error) throw error;
@@ -3044,6 +3054,7 @@ function _handleRealtimeTransactions(payload) {
             sell: Number(t.sell ?? t.sell_price) || 0,
             totalSell: Number(t.total_sell) || 0,
             status: t.status,
+            dueDate: t.due_date || null,
             profitPerItem: isSuperAdmin ? (Number(t.profit_per_item ?? t.profit) || 0) : 0,
             notes: t.notes || '-'
         };
@@ -3091,6 +3102,7 @@ function _handleRealtimeTransactions(payload) {
                     sell: Number(t.sell ?? t.sell_price) || 0,
                     totalSell: Number(t.total_sell) || 0,
                     status: t.status,
+                    dueDate: t.due_date !== undefined ? (t.due_date || null) : (list[idx].dueDate || null),
                     profitPerItem: isSuperAdmin ? (Number(t.profit_per_item ?? t.profit) || oldProfit) : oldProfit,
                     notes: t.notes || '-'
                 };
@@ -3320,8 +3332,7 @@ function createNewMonthSheet() {
         const val = inputField.value; 
         if(val) {
             const [y, m] = val.split('-');
-            const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-            const formattedMonthKey = `${monthNames[parseInt(m, 10) - 1]} ${y}`;
+            const formattedMonthKey = `${MONTH_NAMES[parseInt(m, 10) - 1]} ${y}`;
             activeTransactionYear = y;
             isTransactionMonthsExpanded = true;
             shouldAnimateTransactionMonths = true;
@@ -4302,17 +4313,23 @@ async function loadDataFromCloud() {
             ? supabaseClient.from('expenses').select('*').order('date', { ascending: false })
             : Promise.resolve({ data: [] });
 
+        const STAFF_TRX_COLS = 'id, month_key, date, customer, item_name, source, batch, qty, sell, total_sell, status, notes, extra_cost, extra_cost_note, due_date';
         const trxQuery = isSuperAdmin
             ? supabaseClient.from('transactions').select('*').order('date', { ascending: false })
-            : supabaseClient.from('transactions')
-                .select('id, month_key, date, customer, item_name, source, batch, qty, sell, total_sell, status, notes, extra_cost, extra_cost_note')
-                .order('date', { ascending: false });
+            : supabaseClient.from('view_staff_transactions').select('*').order('date', { ascending: false })
+                .then(r => (!r.error ? r : supabaseClient.from('transactions').select(STAFF_TRX_COLS).order('date', { ascending: false })))
+                .then(r => (!r.error ? r : supabaseClient.from('transactions').select('id, month_key, date, customer, item_name, source, batch, qty, sell_price, total_sell, status, notes, extra_cost, extra_cost_note').order('date', { ascending: false })));
 
         const masterQuery = isSuperAdmin
             ? supabaseClient.from('master').select('*').order('name', { ascending: true })
-            : supabaseClient.from('master').select('id, name, source, sell, agent_id').order('name', { ascending: true });
+            : supabaseClient.from('view_staff_master').select('*').order('name', { ascending: true })
+                .then(r => (!r.error ? r : supabaseClient.from('master').select('id, name, source, sell, agent_id').order('name', { ascending: true })));
 
-        const repackQuery = supabaseClient.from('repack').select('*').order('id', { ascending: false }).catch(() => supabaseClient.from('repack').select('*'));
+        const repackQuery = (isSuperAdmin
+            ? supabaseClient.from('repack').select('*').order('id', { ascending: false })
+            : supabaseClient.from('view_staff_repack').select('*').order('id', { ascending: false })
+                .then(r => (!r.error ? r : supabaseClient.from('repack').select('id, date, name, sell_target, initial_qty, remaining_qty').order('id', { ascending: false }))))
+            .catch(() => supabaseClient.from('repack').select('*'));
 
         const [resAgent, resMaster, resCust, resRepack, resTrx, resExp, resUsers, resInv, resHistory, resReturns, resJastip] = await Promise.all([
             supabaseClient.from('agents').select('*').order('name', { ascending: true }),
@@ -4375,7 +4392,10 @@ async function loadDataFromCloud() {
             repackData = resRepack.data.map(r => isSuperAdmin ? r : { ...r, modal_per_pcs: 0 });
         }
         if (isSuperAdmin && resExp && !resExp.error && Array.isArray(resExp.data)) {
-            expenseData = resExp.data;
+            expenseData = resExp.data.map(e => ({
+                ...e,
+                description: e.description || e.notes || '-'
+            }));
         }
         if (isSuperAdmin && resUsers && !resUsers.error && Array.isArray(resUsers.data)) {
             userData = resUsers.data;
@@ -4406,6 +4426,7 @@ async function loadDataFromCloud() {
                     sell: Number(t.sell ?? t.sell_price) || 0,
                     totalSell: Number(t.total_sell) || 0,
                     status: t.status,
+                    dueDate: t.due_date || null,
                     profitPerItem: isSuperAdmin ? (Number(t.profit_per_item ?? t.profit) || 0) : 0,
                     notes: t.notes || '-'
                 };
@@ -4430,8 +4451,7 @@ async function loadDataFromCloud() {
 }
 
 function getCurrentMonthKey(dateObj) { 
-    const months = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]; 
-    return `${months[dateObj.getMonth()]} ${dateObj.getFullYear()}`; 
+    return `${MONTH_NAMES[dateObj.getMonth()]} ${dateObj.getFullYear()}`; 
 }
 
 function switchTab(tabId) {
@@ -4551,6 +4571,7 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
                 totalModal: isSuperAdmin ? (Number(t.total_modal) || 0) : 0,
                 profit: isSuperAdmin ? (Number(t.profit) || 0) : 0,
                 status: t.status,
+                dueDate: t.due_date || null,
                 notes: t.notes || '-',
                 extraCost: Number(t.extra_cost) || 0,
                 extraCostNote: t.extra_cost_note || '-'
@@ -4574,7 +4595,11 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
         const from = (safePage - 1) * safePageSize;
         const to = from + safePageSize - 1;
 
-        let query = supabaseClient.from('transactions').select('*', { count: 'exact' });
+        const selectCols = isSuperAdmin ? '*' : 'id, month_key, date, customer, item_name, source, batch, qty, sell, total_sell, status, notes, extra_cost, extra_cost_note, due_date';
+        let query = supabaseClient.from(isSuperAdmin ? 'transactions' : 'view_staff_transactions').select('*', { count: 'exact' });
+        if (!isSuperAdmin) {
+            query = supabaseClient.from('transactions').select(selectCols, { count: 'exact' });
+        }
         if (monthKey && monthKey !== 'all') {
             query = query.eq('month_key', monthKey);
         }
@@ -4597,11 +4622,12 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
             source: t.source,
             batch: t.batch,
             qty: Number(t.qty) || 0,
-            buy: isSuperAdmin ? (Number(t.buy) || 0) : 0,
-            sell: Number(t.sell) || 0,
+            buy: isSuperAdmin ? (Number(t.buy ?? t.buy_price) || 0) : 0,
+            sell: Number(t.sell ?? t.sell_price) || 0,
             totalSell: Number(t.total_sell) || 0,
             totalModal: isSuperAdmin ? (Number(t.total_modal) || 0) : 0,
             status: t.status,
+            dueDate: t.due_date || null,
             notes: t.notes || '-',
             extraCost: Number(t.extra_cost) || 0,
             extraCostNote: t.extra_cost_note || '-'
@@ -5208,9 +5234,9 @@ async function syncAndDownloadLatestBackup(format = 'json') {
 
     try {
         // 1. Dorong antrean outbox lokal ke cloud Supabase jika ada koneksi online
-        if (typeof processOutbox === 'function' && typeof navigator !== 'undefined' && navigator.onLine) {
+        if (typeof syncOutboxQueue === 'function' && typeof navigator !== 'undefined' && navigator.onLine) {
             try {
-                await processOutbox();
+                await syncOutboxQueue();
             } catch (err) {
                 console.warn("[AutoSync] Outbox sync warn:", err);
             }
@@ -5845,10 +5871,8 @@ function sendCustomerDebtReminder(custParam) {
         return;
     }
 
-    const bizName = appSettings.bizName || 'SnackLoop ERP';
-    const bankName = appSettings.bankName || 'BCA';
+    const bizName = appSettings.businessName || 'SnackLoop ERP';
     const bankAccount = appSettings.bankAccount || '-';
-    const bankHolder = appSettings.bankHolder || bizName;
 
     let msg = `Halo Kak *${canonicalCustName}*,\n\n`;
     msg += `Kami dari *${bizName}* ingin menginformasikan rincian nota/pesanan yang masih belum lunas sbb:\n\n`;
@@ -5862,9 +5886,7 @@ function sendCustomerDebtReminder(custParam) {
     msg += `\n*TOTAL TAGIHAN: Rp ${totalUnpaid.toLocaleString('id-ID')}*\n\n`;
     if (bankAccount && bankAccount !== '-') {
         msg += `Pembayaran dapat ditransfer ke:\n`;
-        msg += `Bank: *${bankName}*\n`;
-        msg += `No. Rekening: *${bankAccount}*\n`;
-        msg += `Atas Nama: *${bankHolder}*\n\n`;
+        msg += `*${bankAccount}*\n\n`;
     }
     msg += `Mohon konfirmasi jika sudah melakukan pembayaran/transfer. Terima kasih banyak atas kerjasamanya! 🙏`;
 
@@ -6573,6 +6595,10 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
                     });
                     if (!rpcErr && rpcRes && rpcRes.trx_id) {
                         newTrxData.id = rpcRes.trx_id;
+                        if (rpcRes.inv_id && targetInv) targetInv.id = rpcRes.inv_id;
+                        if (masterUpdateInfo) {
+                            await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
+                        }
                         atomicSuccess = true;
                     }
                 } catch(e) {
@@ -6590,35 +6616,14 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
                 const { data: trxRes, error: trxErr } = await supabaseClient.from('transactions').insert([dbTrxPayload]).select();
                 if(trxErr) throw trxErr;
                 if(trxRes && trxRes.length > 0) newTrxData.id = trxRes[0].id;
-                
-                if (isNewInvoice) {
-                    const { data: invRes } = await supabaseClient.from('invoices').insert([{
-                        invoice_number: invNumber,
-                        date: date,
-                        customer_name: customer,
-                        total_amount: dbInvPayload.total_amount,
-                        status: dbInvPayload.status,
-                        notes: notes
-                    }]).select();
-                    if (invRes && invRes.length > 0 && targetInv) {
-                        targetInv.id = invRes[0].id;
-                    }
-                } else if (targetInv) {
-                    let q = supabaseClient.from('invoices').update({
-                        total_amount: targetInv.total_amount,
-                        status: targetInv.status
-                    });
-                    if (targetInv.id && !String(targetInv.id).startsWith('inv_')) {
-                        q = q.eq('id', targetInv.id);
-                    } else {
-                        q = q.eq('invoice_number', targetInv.invoice_number);
-                    }
-                    await q;
+
+                if (typeof syncInvoicePayloadToCloud === 'function') {
+                    await syncInvoicePayloadToCloud(dbInvPayload);
                 }
-                saveCacheToLocal();
-                renderTransactionsForActiveSheet();
-                renderInvoicesTable();
             }
+            saveCacheToLocal();
+            renderTransactionsForActiveSheet();
+            renderInvoicesTable();
         });
 
         logAuditActivity('TRANSACTION_CREATE', invNumber, `Transaksi baru: ${qty}x ${itemName} ke ${customer} senilai Rp ${totalSellComputed.toLocaleString()} (${status})`);
@@ -6831,15 +6836,13 @@ function renderInvoiceAgingCards() {
 // =========================================================================
 // MONTHLY GROUPING & PAGINASI INVOICE (DOM & RENDERING PERFORMANCE)
 // =========================================================================
-const INVOICE_MONTH_ORDER = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-
 function getInvoiceMonthKey(dateStr) {
     if (!dateStr || typeof dateStr !== 'string') return 'Lainnya';
     const parts = dateStr.split('-');
     if (parts.length >= 2) {
         const mIdx = parseInt(parts[1], 10) - 1;
         if (mIdx >= 0 && mIdx < 12) {
-            return `${INVOICE_MONTH_ORDER[mIdx]} ${parts[0]}`;
+            return `${MONTH_NAMES[mIdx]} ${parts[0]}`;
         }
     }
     return 'Lainnya';
@@ -7392,59 +7395,15 @@ function generateWaTemplateMessage() {
     const biz = (appSettings?.businessName || 'SnackLoop ERP').trim();
     const bank = (appSettings?.bankAccount || 'BCA 12345678 a/n SnackLoop').trim();
     const { customerName, invoiceNumber, date, amount, days } = currentWaInvoiceContext;
-    const formattedAmount = amount.toLocaleString('id-ID');
-
-    let msg = '';
-    switch (currentWaSelectedTemplate) {
-        case 'soft':
-            msg = `Halo Kak *${customerName}*, salam hangat dari *${biz}* 🙏\n\n` +
-                  `Berikut kami kirimkan rincian nota pesanan snack Anda:\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}*\n` +
-                  `• Tagihan   : *Rp ${formattedAmount}*\n\n` +
-                  `Pembayaran dapat ditransfer ke rekening resmi kami:\n` +
-                  `🏦 *${bank}*\n\n` +
-                  `Mohon konfirmasi bukti transfer jika sudah melakukan pembayaran ya Kak. Terima kasih banyak atas kerjasamanya! 😊`;
-            break;
-        case 'due':
-            msg = `Halo Kak *${customerName}*, semoga usaha dan toko Anda semakin laris berkah.\n\n` +
-                  `Kami mengonfirmasikan bahwa nota pesanan SnackLoop berikut hari ini telah jatuh tempo pembayaran:\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}* (${days} hari berjalan)\n` +
-                  `• Tagihan   : *Rp ${formattedAmount}*\n\n` +
-                  `Mohon kesediaannya untuk melakukan transfer pelunasan ke rekening resmi:\n` +
-                  `🏦 *${bank}*\n\n` +
-                  `Jika snack di toko sudah habis terjual atau ada retur yang perlu dicatat, silakan kabari kami. Terima kasih! 🙏`;
-            break;
-        case 'overdue':
-            msg = `*PEMBERITAHUAN JATUH TEMPO & PENAGIHAN PIUTANG*\n` +
-                  `*${biz}*\n` +
-                  `-----------------------------------------\n` +
-                  `Kepada Yth. Kak *${customerName}*,\n\n` +
-                  `Sistem kami mencatat tagihan transaksi Anda telah melewati batas tempo pembayaran (*${days} hari tertunggak*):\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}*\n` +
-                  `• Total     : *Rp ${formattedAmount}*\n\n` +
-                  `Mohon segera melakukan pelunasan ke rekening resmi kami:\n` +
-                  `🏦 *${bank}*\n\n` +
-                  `Harap kirimkan foto bukti transfer agar pengiriman dan proses pesanan snack berikutnya dapat kami jadwalkan tanpa kendala. Terima kasih atas pengertian dan kerjasamanya.`;
-            break;
-        case 'paid':
-            msg = `*KWITANSI PEMBAYARAN RESMI*\n` +
-                  `*${biz}*\n` +
-                  `-----------------------------------------\n` +
-                  `Yth. Kak *${customerName}*,\n\n` +
-                  `Alhamdulillah, pembayaran untuk nota pesanan berikut telah kami terima dengan baik:\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}*\n` +
-                  `• Jumlah    : *Rp ${formattedAmount}*\n` +
-                  `• Status    : *LUNAS (Lunas Penuh)* ✅\n\n` +
-                  `Pembayaran sudah tercatat rapi di sistem kami. Terima kasih banyak telah bermitra dengan *${biz}*! 🙏`;
-            break;
-    }
-
+    const amt = amount.toLocaleString('id-ID');
+    const templates = {
+        soft: `Halo Kak *${customerName}*, salam hangat dari *${biz}* 🙏\n\nBerikut kami kirimkan rincian nota pesanan snack Anda:\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}*\n• Tagihan   : *Rp ${amt}*\n\nPembayaran dapat ditransfer ke rekening resmi kami:\n🏦 *${bank}*\n\nMohon konfirmasi bukti transfer jika sudah melakukan pembayaran ya Kak. Terima kasih banyak atas kerjasamanya! 😊`,
+        due: `Halo Kak *${customerName}*, semoga usaha dan toko Anda semakin laris berkah.\n\nKami mengonfirmasikan bahwa nota pesanan SnackLoop berikut hari ini telah jatuh tempo pembayaran:\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}* (${days} hari berjalan)\n• Tagihan   : *Rp ${amt}*\n\nMohon kesediaannya untuk melakukan transfer pelunasan ke rekening resmi:\n🏦 *${bank}*\n\nJika snack di toko sudah habis terjual atau ada retur yang perlu dicatat, silakan kabari kami. Terima kasih! 🙏`,
+        overdue: `*PEMBERITAHUAN JATUH TEMPO & PENAGIHAN PIUTANG*\n*${biz}*\n-----------------------------------------\nKepada Yth. Kak *${customerName}*,\n\nSistem kami mencatat tagihan transaksi Anda telah melewati batas tempo pembayaran (*${days} hari tertunggak*):\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}*\n• Total     : *Rp ${amt}*\n\nMohon segera melakukan pelunasan ke rekening resmi kami:\n🏦 *${bank}*\n\nHarap kirimkan foto bukti transfer agar pengiriman dan proses pesanan snack berikutnya dapat kami jadwalkan tanpa kendala. Terima kasih atas pengertian dan kerjasamanya.`,
+        paid: `*KWITANSI PEMBAYARAN RESMI*\n*${biz}*\n-----------------------------------------\nYth. Kak *${customerName}*,\n\nAlhamdulillah, pembayaran untuk nota pesanan berikut telah kami terima dengan baik:\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}*\n• Jumlah    : *Rp ${amt}*\n• Status    : *LUNAS (Lunas Penuh)* ✅\n\nPembayaran sudah tercatat rapi di sistem kami. Terima kasih banyak telah bermitra dengan *${biz}*! 🙏`
+    };
     const textarea = document.getElementById('wa-modal-textarea');
-    if (textarea) textarea.value = msg;
+    if (textarea) textarea.value = templates[currentWaSelectedTemplate] || '';
 }
 
 async function copyWaMessageToClipboard() {
@@ -7485,9 +7444,7 @@ function openWaWithCurrentMessage() {
     const textarea = document.getElementById('wa-modal-textarea');
     const msg = textarea ? textarea.value : '';
     const phoneInput = document.getElementById('wa-modal-phone');
-    const phone = (typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(phoneInput ? phoneInput.value : '', appSettings?.whatsappPhone)
-        : String(phoneInput ? phoneInput.value : '').replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
+    const phone = normalizeWaPhone(phoneInput?.value, appSettings?.whatsappPhone || '628123456789');
 
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
 }
@@ -7643,9 +7600,7 @@ function renderCustomerLeaderboard() {
 
 function sendCustomerRewardWA(cName, totalSpent, orderCount) {
     const custObj = customerData.find(c => c.name && c.name.toLowerCase() === cName.toLowerCase());
-    const phone = (typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone)
-        : String(custObj?.phone || appSettings?.whatsappPhone || '').replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
+    const phone = normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone || '628123456789');
 
     const biz = (appSettings && appSettings.businessName) ? appSettings.businessName : 'SnackLoop ERP';
     const msg = `Halo Kak ${cName}, terima kasih atas kemitraannya dengan ${biz}.\n\n` +
@@ -8758,6 +8713,7 @@ async function updateTrxStatus(id, newStatus) {
             status: newStatus, 
             invSync,
             totalModal: trx ? trx.totalModal : 0,
+            profit: trx ? (trx.profitPerItem * (Number(trx.qty) || 1)) : 0,
             profitPerItem: trx ? trx.profitPerItem : 0
         }
     }, async () => {
@@ -8947,8 +8903,7 @@ async function saveEditTrx(event) {
 
     // Determine new month key from newDate (e.g. '2026-11-20' -> 'Nov 2026')
     const dateObj = new Date(newDate + 'T00:00:00');
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agt", "Sep", "Okt", "Nov", "Des"];
-    const newMonthKey = `${monthNames[dateObj.getMonth()]} ${dateObj.getFullYear()}`;
+    const newMonthKey = `${MONTH_NAMES[dateObj.getMonth()]} ${dateObj.getFullYear()}`;
 
     // Find the transaction in oldMonth list
     let targetList = transactionData[oldMonth] || [];
@@ -9030,48 +8985,38 @@ async function saveEditTrx(event) {
     showNotification("Sukses", `Transaksi ${newItemName} berhasil diperbarui!`, "success");
     logAuditActivity('TRX_EDIT', String(id), `Mengubah transaksi ${newItemName} (${newCustomer}) - Qty: ${newQty}, Jual: Rp ${newTotalSell.toLocaleString('id-ID')}, Status: ${newStatus}`);
 
+    const cloudTrxUpdate = {
+        month_key: newMonthKey,
+        date: newDate,
+        customer: newCustomer,
+        item_name: newItemName,
+        source: newSource,
+        qty: newQty,
+        buy: newBuy,
+        buy_price: newBuy,
+        total_modal: newTotalModal,
+        sell: newSell,
+        sell_price: newSell,
+        total_sell: newTotalSell,
+        status: newStatus,
+        profit: (newProfitPerItem * newQty),
+        profit_per_item: newProfitPerItem,
+        extra_cost: newExtraCost,
+        extra_cost_note: newExtraCostNote,
+        notes: newNotes,
+        ...(trx.dueDate ? { due_date: trx.dueDate } : {})
+    };
+
     // Dispatch Supabase mutation
     dispatchMutation({
         type: 'UPDATE_TRANSACTION',
-        payload: {
-            id: trx.id,
-            month_key: newMonthKey,
-            date: newDate,
-            customer: newCustomer,
-            item_name: newItemName,
-            source: newSource,
-            qty: newQty,
-            buy: newBuy,
-            total_modal: newTotalModal,
-            sell: newSell,
-            total_sell: newTotalSell,
-            status: newStatus,
-            profit_per_item: newProfitPerItem,
-            extra_cost: newExtraCost,
-            extra_cost_note: newExtraCostNote,
-            notes: newNotes
-        }
+        payload: { id: trx.id, invSync, ...cloudTrxUpdate }
     }, async () => {
         if (!String(id).startsWith('trx_')) {
-            const { error } = await supabaseClient.from('transactions').update({
-                month_key: newMonthKey,
-                date: newDate,
-                customer: newCustomer,
-                item_name: newItemName,
-                source: newSource,
-                qty: newQty,
-                buy: newBuy,
-                total_modal: newTotalModal,
-                sell: newSell,
-                total_sell: newTotalSell,
-                status: newStatus,
-                profit_per_item: newProfitPerItem,
-                extra_cost: newExtraCost,
-                extra_cost_note: newExtraCostNote,
-                notes: newNotes
-            }).eq('id', id);
+            const { error } = await supabaseClient.from('transactions').update(cloudTrxUpdate).eq('id', id);
             if (error) throw error;
         }
+        if (typeof syncDailyInvoiceCloud === 'function') await syncDailyInvoiceCloud(invSync);
     });
 }
 
@@ -9190,9 +9135,7 @@ async function sendWhatsAppOnly(trxId) {
     });
 
     const custObj = customerData.find(c => c.name === targetTrx.customer);
-    const phone = (typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone)
-        : String(custObj?.phone || appSettings?.whatsappPhone || '').replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
+    const phone = normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone || '628123456789');
 
     const bizTitle = (appSettings?.businessName || 'SNACKLOOP').toUpperCase();
     let msg = `*NOTA ${bizTitle} (${targetTrx.monthKey})*\n`;
@@ -9238,7 +9181,7 @@ async function saveExpense() {
         type: 'INSERT_EXPENSE',
         payload: { date, description, amount }
     }, async () => {
-        const { data, error } = await supabaseClient.from('expenses').insert([{ date, description, amount }]).select();
+        const { data, error } = await insertExpenseToCloud({ date, description, amount });
         if(error) throw error;
         if(data && data.length > 0) tempExp.id = data[0].id;
     });
@@ -9692,26 +9635,22 @@ function renderArAgingTableOnly() {
     const bank = (appSettings && appSettings.bankAccount) ? appSettings.bankAccount : 'BCA 12345678 a/n SnackLoop';
     const canMarkPaid = currentRole === 'super_admin' || currentRole === 'staff_rekap';
 
+    const tierStyles = {
+        tier1: ['bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800', 'fa-circle-check', t => `${t.diffDays}h (Lancar)`],
+        tier2: ['bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800', 'fa-clock', t => `${t.diffDays}h (Perhatian)`],
+        tier3: ['bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800', 'fa-triangle-exclamation', t => t.isOverdue ? `Telat ${t.overdueDays} hr` : `${t.diffDays}h (Tempo)`],
+        tier4: ['bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-800', 'fa-circle-radiation', t => `${t.diffDays}h (Macet)`]
+    };
+
     const uRows = filtered.map(t => {
         const btnLunasi = canMarkPaid ? `<button onclick="updateTrxStatus('${t.id}', 'Lunas')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition">Lunasi</button>` : '-';
-        const phone = (typeof normalizeWaPhone === 'function'
-            ? normalizeWaPhone(custMap.get(t.customer), defaultPhone)
-            : String(custMap.get(t.customer) || defaultPhone).replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
-
-        let agingBadge = '';
-        if (t.tierKey === 'tier1') {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"><i class="fa-solid fa-circle-check text-[9px]"></i> ${t.diffDays}h (Lancar)</span>`;
-        } else if (t.tierKey === 'tier2') {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"><i class="fa-solid fa-clock text-[9px]"></i> ${t.diffDays}h (Perhatian)</span>`;
-        } else if (t.tierKey === 'tier3') {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i> ${t.isOverdue ? `Telat ${t.overdueDays} hr` : `${t.diffDays}h (Tempo)`}</span>`;
-        } else {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-800"><i class="fa-solid fa-circle-radiation text-[9px]"></i> ${t.diffDays}h (Macet)</span>`;
-        }
+        const phone = normalizeWaPhone(custMap.get(t.customer), defaultPhone);
+        const [cls, icon, fmt] = tierStyles[t.tierKey] || tierStyles.tier4;
+        const agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${cls}"><i class="fa-solid ${icon} text-[9px]"></i> ${fmt(t)}</span>`;
 
         const dueInfo = t.dueDate ? `<span class="text-[9px] opacity-70 block font-mono mt-0.5"><i class="fa-regular fa-calendar-check text-[8px] mr-1"></i>Tempo: ${escapeHtml(t.dueDate)}</span>` : '';
 
-        const waText = `Halo Kak ${t.customer}, salam dari ${appSettings.bizName || 'SnackLoop'}.\n\nKami mengonfirmasi tagihan pesanan ${t.itemName} (${t.qty} pcs) sebesar Rp ${(Number(t.totalSell) || 0).toLocaleString('id-ID')} yang tercatat pada tanggal ${t.date} (${t.diffDays} hari lalu)${t.dueDate ? `, dengan jatuh tempo: ${t.dueDate}` : ''}.\n\nPembayaran dapat ditransfer ke:\n${bank}\n\nMohon konfirmasi jika sudah ditransfer. Terima kasih banyak atas kerjasamanya! 🙏`;
+        const waText = `Halo Kak ${t.customer}, salam dari ${appSettings.businessName || 'SnackLoop'}.\n\nKami mengonfirmasi tagihan pesanan ${t.itemName} (${t.qty} pcs) sebesar Rp ${(Number(t.totalSell) || 0).toLocaleString('id-ID')} yang tercatat pada tanggal ${t.date} (${t.diffDays} hari lalu)${t.dueDate ? `, dengan jatuh tempo: ${t.dueDate}` : ''}.\n\nPembayaran dapat ditransfer ke:\n${bank}\n\nMohon konfirmasi jika sudah ditransfer. Terima kasih banyak atas kerjasamanya! 🙏`;
         const safeWaParam = encodeURIComponent(waText).replace(/'/g, "%27");
         const waBtn = `<button onclick="window.open('https://wa.me/${phone}?text=${safeWaParam}', '_blank')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold shadow-sm flex items-center justify-center gap-1 mx-auto transition"><i class="fa-brands fa-whatsapp text-xs"></i> Tagih</button>`;
 
@@ -10306,29 +10245,17 @@ async function saveBulkTransactions() {
                 reconcileOfflineTransactionIds(insertedTrx);
             }
         }
-        if (isNewInvoice) {
-            const { data: invRes } = await supabaseClient.from('invoices').insert([{
+        if (typeof syncInvoicePayloadToCloud === 'function') {
+            await syncInvoicePayloadToCloud({
+                id: existingInv.id,
                 invoice_number: invNumber,
                 date: date,
                 customer_name: customer,
                 total_amount: existingInv.total_amount,
                 status: existingInv.status,
-                notes: existingInv.notes
-            }]).select();
-            if (invRes && invRes.length > 0) {
-                existingInv.id = invRes[0].id;
-            }
-        } else {
-            let q = supabaseClient.from('invoices').update({
-                total_amount: existingInv.total_amount,
-                status: existingInv.status
+                notes: existingInv.notes,
+                isNew: isNewInvoice
             });
-            if (existingInv.id && !String(existingInv.id).startsWith('inv_')) {
-                q = q.eq('id', existingInv.id);
-            } else {
-                q = q.eq('invoice_number', existingInv.invoice_number);
-            }
-            await q;
         }
         saveCacheToLocal();
         renderTransactionsForActiveSheet();
@@ -11694,11 +11621,14 @@ function saveReturnRecord(e) {
             source: agent,
             qty: -qty,
             buy: buy,
+            buy_price: buy,
             extra_cost: 0,
             total_modal: -totalModal,
             sell: sell,
+            sell_price: sell,
             total_sell: -totalSell,
             status: 'Belum Lunas',
+            profit: (sell - buy) * -qty,
             profit_per_item: (sell - buy),
             notes: `[RETUR] ${reason} - Ref: ${returnCode}`
         });
@@ -11707,6 +11637,7 @@ function saveReturnRecord(e) {
         // Toko tidak bayar (potong omzet)
         const negativeTrx = {
             id: Date.now() + 1,
+            monthKey: monthKey,
             date: date,
             customer: customer,
             itemName: itemName,
@@ -11746,11 +11677,14 @@ function saveReturnRecord(e) {
             source: agent,
             qty: -qty,
             buy: buy,
+            buy_price: buy,
             extra_cost: 0,
             total_modal: -totalModal,
             sell: sell,
+            sell_price: sell,
             total_sell: -totalSell,
             status: 'Belum Lunas',
+            profit: (sell - buy) * -qty,
             profit_per_item: (sell - buy),
             notes: `[RETUR WRITE-OFF] ${reason} - Ref: ${returnCode}`
         });
@@ -11765,7 +11699,7 @@ function saveReturnRecord(e) {
     if (actionType === 'potong_tagihan' || actionType === 'beban_rusak') {
         const invSync = typeof syncDailyInvoiceForCustomerDate === 'function' ? syncDailyInvoiceForCustomerDate(customer, date) : null;
         if (invSync && invSync.inv && typeof syncInvoicePayloadToCloud === 'function' && navigator.onLine) {
-            syncInvoicePayloadToCloud({ ...invSync.inv, isUpdate: true }).catch(() => {});
+            syncInvoicePayloadToCloud({ ...invSync.inv, isNew: false }).catch(() => {});
         }
     }
 
@@ -12560,8 +12494,7 @@ function copyJastipBroadcastTemplate() {
     const rateInfo = DEFAULT_EXCHANGE_RATES[curr] || DEFAULT_EXCHANGE_RATES.IDR;
     const priceValas = document.getElementById('calc-price-valas')?.value || '0';
     const sellPrice = document.getElementById('calc-out-price')?.innerText || 'Rp 0';
-    const rawBizPhone = (typeof appSettings !== 'undefined' && appSettings && appSettings.whatsappPhone) ? appSettings.whatsappPhone : '628123456789';
-    const bizPhone = (typeof normalizeWaPhone === 'function') ? normalizeWaPhone(rawBizPhone, '628123456789') : rawBizPhone;
+    const bizPhone = normalizeWaPhone(appSettings?.whatsappPhone, '628123456789');
     const bizName = (typeof appSettings !== 'undefined' && appSettings && appSettings.businessName) ? appSettings.businessName : 'SnackLoop';
 
     const text = `*OPEN JASTIP ${rateInfo.name.toUpperCase()}*\n` +
@@ -12787,7 +12720,6 @@ function saveJastipOrder(e) {
         selling_price_per_item: computed.sellingPricePerItem,
         total_selling_price: computed.totalSellingPrice,
         total_net_profit: computed.totalNetProfit,
-        profitPerItem: computed.profitPerItem,
         dp_amount: dpAmount,
         dp_status: dpStatus,
         remaining_payment: Math.max(0, computed.totalSellingPrice - dpAmount),
@@ -13745,13 +13677,8 @@ function openSettingsModal(initialTab = 'profile') {
     // Update status pengguna Helpdesk SSO
     const helpUserIndicator = document.getElementById('helpdesk-user-indicator');
     if (helpUserIndicator) {
-        const u = currentUser || 'Tamu / Sesi Aktif';
-        let r = 'Kasir';
-        if (currentRole === 'super_admin') r = 'Super Admin';
-        else if (currentRole === 'staff_rekap') r = 'Staff Rekap';
-        else if (currentRole === 'view') r = 'Viewer';
-        else if (currentRole) r = currentRole;
-        helpUserIndicator.innerText = `${u} • ${r}`;
+        const roleLabels = { super_admin: 'Super Admin', staff_rekap: 'Staff Rekap', view: 'Viewer' };
+        helpUserIndicator.innerText = `${currentUser || 'Tamu / Sesi Aktif'} • ${roleLabels[currentRole] || currentRole || 'Kasir'}`;
     }
 
     switchSettingsTab(initialTab);

@@ -72,26 +72,16 @@ function showNotification(title, message, type = 'success') {
 }
 
 // ======================= CHRONOLOGICAL MONTH PARSING & SORTING ======================= //
-const INDO_MONTHS_MAP = {
-    'Jan': 0, 'Januari': 0, 'January': 0,
-    'Feb': 1, 'Februari': 1, 'February': 1,
-    'Mar': 2, 'Maret': 2, 'March': 2,
-    'Apr': 3, 'April': 3,
-    'Mei': 4, 'May': 4,
-    'Jun': 5, 'Juni': 5, 'June': 5,
-    'Jul': 6, 'Juli': 6, 'July': 6,
-    'Agu': 7, 'Agt': 7, 'Agustus': 7, 'Aug': 7, 'August': 7,
-    'Sep': 8, 'September': 8,
-    'Okt': 9, 'Oct': 9, 'Oktober': 9, 'October': 9,
-    'Nov': 10, 'November': 10,
-    'Des': 11, 'Dec': 11, 'Desember': 11, 'December': 11
-};
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const MONTH_ALIAS_MAP = { may: 4, agt: 7, aug: 7, oct: 9, dec: 11 };
 
 function parseMonthKey(mk) {
     if (!mk || typeof mk !== 'string') return 0;
     const parts = mk.trim().split(/\s+/);
     if (parts.length < 2) return 0;
-    const m = INDO_MONTHS_MAP[parts[0]] !== undefined ? INDO_MONTHS_MAP[parts[0]] : 0;
+    const p = parts[0].toLowerCase().slice(0, 3);
+    let m = MONTH_NAMES.findIndex(name => name.toLowerCase() === p);
+    if (m === -1) m = MONTH_ALIAS_MAP[p] ?? 0;
     const y = parseInt(parts[1], 10) || 2000;
     return y * 12 + m;
 }
@@ -504,117 +494,77 @@ const AppleMotion = {
 // Sumber: https://docs.google.com/spreadsheets/d/16-y31zsM8Trtn9AhKmnU5sprM2YkfSrt9EwU98w3euY/edit?usp=sharing
 // =========================================================================
 var CANONICAL_MASTER_CATALOG = [
-    { name: "Le Mineral 600ml", buy: 50000, sell: 65000, aliases: ["le minerale 600ml"] },
-    { name: "Le Mineal 330ml", buy: 42000, sell: 55000, aliases: ["le minerale 330ml", "le mineral 330ml"] },
-    { name: "Le Mineral 1500ml", buy: 52000, sell: 70000, aliases: ["le minerale 1500ml"] },
-    { name: "Vit Mineral 550ml", buy: 36000, sell: 55000, aliases: ["vit 550ml"] },
-    { name: "Nextar Brownis", buy: 21000, sell: 23000, aliases: ["nextar brownies"] },
-    { name: "Slai o'lai Stawberry", buy: 18000, sell: 22000, aliases: ["slai olai strawberry", "slai olai stawberry", "slai o'lai strawberry"] },
-    { name: "Chocolatos", buy: 21000, sell: 25000, aliases: ["chocolatos choco"] },
-    { name: "Sari Gandum Coklat", buy: 22000, sell: 23000 },
-    { name: "Momogi Jagung", buy: 10000, sell: 17000 },
-    { name: "Momogi Keju", buy: 10000, sell: 17000 },
-    { name: "Momogi Coklat", buy: 10000, sell: 17000 },
-    { name: "Astor", buy: 18000, sell: 20000 },
-    { name: "Better", buy: 18000, sell: 20000 },
-    { name: "Better Caramel", buy: 18000, sell: 20000 },
-    { name: "Coki-Coki", buy: 19000, sell: 20000, aliases: ["coki coki", "choki choki", "choki-choki", "choki-choki stick", "choki - choki stick"] },
-    { name: "Superstar", buy: 19000, sell: 22000 },
-    { name: "Pocky Mini Size Box", buy: 26022, sell: 27000, aliases: ["pocky mini"] },
-    { name: "Sari Gandum Peanute", buy: 24273, sell: 25000, aliases: ["sari gandum peanut"] },
-    { name: "Chocolatos Mix Variant", buy: 23274, sell: 25000 },
-    { name: "SPIX Soba Renceng BBQ", buy: 12000, sell: 15000, aliases: ["spix soba"] },
-    { name: "Oishi Snack Renceng Pop Corn", buy: 20773, sell: 25000, aliases: ["oishi pop corn", "oishi popcorn"] },
-    { name: "Garuda Kacang Telur Pack", buy: 20273, sell: 25000, aliases: ["garuda kacang telur"] },
-    { name: "Slai o'lai Nanas", buy: 19523, sell: 23000, aliases: ["slai olai nanas"] },
-    { name: "Go! Egg roll", buy: 13023, sell: 17000, aliases: ["go egg roll"] },
-    { name: "Gery Wafer Roll Coconut", buy: 11733, sell: 15000, aliases: ["gery coconut"] },
-    { name: "Superco", buy: 10023, sell: 15000 },
-    { name: "Nabati AHH Long Staw", buy: 9398, sell: 15000, aliases: ["nabati ahh long straw", "nabati ahh long strawberry", "nabati ahh long staw"] },
-    { name: "Nabati AHH Long Chese", buy: 9000, sell: 15000, aliases: ["nabati ahh long cheese", "nabati ahh long chese"] },
-    { name: "Roma Malkist Keju Manis Renceng", buy: 9273, sell: 15000 },
-    { name: "Roma Malkist Original Renceng", buy: 9273, sell: 15000 },
-    { name: "Kacang Garuda Roast Renceng Bawang", buy: 9223, sell: 14000 },
-    { name: "Kacang Garuda Roast Renceng Pedas", buy: 9223, sell: 14000 },
-    { name: "Momogi Caramel", buy: 8148, sell: 17000 },
-    { name: "Momogi Rendang", buy: 8148, sell: 17000 },
-    { name: "Momogi Jagung Pedas", buy: 8148, sell: 17000 },
-    { name: "Momogi Seaweed", buy: 8148, sell: 17000 },
-    { name: "Nextar Brownis SP", buy: 18523, sell: 23000 },
-    { name: "Momogi Truffle", buy: 9000, sell: 17000 },
-    { name: "Momogi Soto Ayam", buy: 9000, sell: 17000 },
-    { name: "Ciki Chuba Balado", buy: 19346, sell: 23000, aliases: ["chuba balado"] },
-    { name: "Ciki Chuba Keju", buy: 19346, sell: 23000, aliases: ["chuba keju"] },
-    { name: "SaltCheese", buy: 10505, sell: 15000, aliases: ["salt cheese"] },
-    { name: "Mie Shorr Ayam Panggang", buy: 18000, sell: 23000, aliases: ["mie shorr"] },
-    { name: "NoriGo Pedas", buy: 22000, sell: 25000, aliases: ["norigo", "nori renceng"] },
-    { name: "Nabati Waffer Coklat", buy: 9000, sell: 15000, aliases: ["nabati wafer coklat"] },
-    { name: "Dilan Matcha", buy: 22000, sell: 25000 },
-    { name: "Nextar Chocopie", buy: 22000, sell: 25000 },
-    { name: "Stick Biscuite Nissin", buy: 9000, sell: 14000, aliases: ["stick biscuit nissin"] },
-    { name: "Soba Baldo", buy: 9000, sell: 13000, aliases: ["soba balado"] },
-    { name: "Mie Lidi (25pcs)", buy: 10000, sell: 20000, aliases: ["mie lidi"] },
-    { name: "Kripik Kaca", buy: 10000, sell: 11000 },
-    { name: "Makaroni Pedas Daun Jeruk 175 Grm", buy: 7964, sell: 8000, aliases: ["makaroni pedas daun jeruk"] },
-    { name: "Makaroni Ulir 175Grm", buy: 8234, sell: 8000, aliases: ["makaroni ulir"] },
-    { name: "Krupuk Seblak", buy: 6191, sell: 8000 },
-    { name: "Apetito Snack Stik", buy: 18000, sell: 20000 },
-    { name: "Basreng Daun Jeruk 175Grm", buy: 6000, sell: 8000, aliases: ["basreng daun jeruk"] },
-    { name: "Nextar Chocopie Staw", buy: 22000, sell: 25000, aliases: ["nextar chocopie straw", "nextar chocopie strawberry"] },
-    { name: "Chupacups", buy: 22000, sell: 25000, aliases: ["chupa chups", "chupacup"] },
-    { name: "Fruta Gummy", buy: 11000, sell: 16000 },
-    { name: "Popmie Biasa Kuah", buy: 4375, sell: 5500 },
-    { name: "Makaroni Bantet 1Kg", buy: 27788, sell: 35000 },
-    { name: "Seblak Rafael", buy: 19799, sell: 25000 },
-    { name: "Arden Blueberry", buy: 22000, sell: 25000 },
-    { name: "Floaty", buy: 10000, sell: 12000 },
-    { name: "Good Time", buy: 22000, sell: 25000 },
-    { name: "Caca", buy: 18000, sell: 23000 },
-    { name: "Cannonball", buy: 11000, sell: 20000 },
-    { name: "Bonita", buy: 22000, sell: 25000 },
-    { name: "Oreo Softcake", buy: 22000, sell: 25000 },
-    { name: "OMG Snack", buy: 18000, sell: 28000 },
-    { name: "Marie Gold", buy: 22000, sell: 25000 },
-    { name: "Makaroni Naruto (6pcs)", buy: 10000, sell: 12000, aliases: ["makaroni naruto"] },
-    { name: "Roti Aoka", buy: 9000, sell: 13000 },
-    { name: "Le Mineral 1500ml Agen Mampang", buy: 62000, sell: 70000 },
-    { name: "Le Mineral 600ml Agen Mampang", buy: 52000, sell: 65000 },
-    { name: "Cannonball Big Size", buy: 22000, sell: 26000 },
-    { name: "Popmie Biasa Kuah Mix 1 Karton 24PCs", buy: 108000, sell: 130000, aliases: ["popmie biasa kuah mix", "popmie 1 karton 24pcs"] },
-    { name: "Nice Tissu", buy: 5805, sell: 6500, aliases: ["nice tissue"] }
-];
+    ['Le Mineral 600ml', 50000, 65000, ['le minerale 600ml']],
+    ['Le Mineal 330ml', 42000, 55000, ['le minerale 330ml', 'le mineral 330ml']],
+    ['Le Mineral 1500ml', 52000, 70000, ['le minerale 1500ml']],
+    ['Vit Mineral 550ml', 36000, 55000, ['vit 550ml']],
+    ['Nextar Brownis', 21000, 23000, ['nextar brownies']],
+    ["Slai o'lai Stawberry", 18000, 22000, ['slai olai strawberry', 'slai olai stawberry', "slai o'lai strawberry"]],
+    ['Chocolatos', 21000, 25000, ['chocolatos choco']],
+    ['Sari Gandum Coklat', 22000, 23000],
+    ['Momogi Jagung', 10000, 17000], ['Momogi Keju', 10000, 17000], ['Momogi Coklat', 10000, 17000],
+    ['Astor', 18000, 20000], ['Better', 18000, 20000], ['Better Caramel', 18000, 20000],
+    ['Coki-Coki', 19000, 20000, ['coki coki', 'choki choki', 'choki-choki', 'choki-choki stick', 'choki - choki stick']],
+    ['Superstar', 19000, 22000],
+    ['Pocky Mini Size Box', 26022, 27000, ['pocky mini']],
+    ['Sari Gandum Peanute', 24273, 25000, ['sari gandum peanut']],
+    ['Chocolatos Mix Variant', 23274, 25000],
+    ['SPIX Soba Renceng BBQ', 12000, 15000, ['spix soba']],
+    ['Oishi Snack Renceng Pop Corn', 20773, 25000, ['oishi pop corn', 'oishi popcorn']],
+    ['Garuda Kacang Telur Pack', 20273, 25000, ['garuda kacang telur']],
+    ["Slai o'lai Nanas", 19523, 23000, ['slai olai nanas']],
+    ['Go! Egg roll', 13023, 17000, ['go egg roll']],
+    ['Gery Wafer Roll Coconut', 11733, 15000, ['gery coconut']],
+    ['Superco', 10023, 15000],
+    ['Nabati AHH Long Staw', 9398, 15000, ['nabati ahh long straw', 'nabati ahh long strawberry', 'nabati ahh long staw']],
+    ['Nabati AHH Long Chese', 9000, 15000, ['nabati ahh long cheese', 'nabati ahh long chese']],
+    ['Roma Malkist Keju Manis Renceng', 9273, 15000], ['Roma Malkist Original Renceng', 9273, 15000],
+    ['Kacang Garuda Roast Renceng Bawang', 9223, 14000], ['Kacang Garuda Roast Renceng Pedas', 9223, 14000],
+    ['Momogi Caramel', 8148, 17000], ['Momogi Rendang', 8148, 17000],
+    ['Momogi Jagung Pedas', 8148, 17000], ['Momogi Seaweed', 8148, 17000],
+    ['Nextar Brownis SP', 18523, 23000],
+    ['Momogi Truffle', 9000, 17000], ['Momogi Soto Ayam', 9000, 17000],
+    ['Ciki Chuba Balado', 19346, 23000, ['chuba balado']],
+    ['Ciki Chuba Keju', 19346, 23000, ['chuba keju']],
+    ['SaltCheese', 10505, 15000, ['salt cheese']],
+    ['Mie Shorr Ayam Panggang', 18000, 23000, ['mie shorr']],
+    ['NoriGo Pedas', 22000, 25000, ['norigo', 'nori renceng']],
+    ['Nabati Waffer Coklat', 9000, 15000, ['nabati wafer coklat']],
+    ['Dilan Matcha', 22000, 25000], ['Nextar Chocopie', 22000, 25000],
+    ['Stick Biscuite Nissin', 9000, 14000, ['stick biscuit nissin']],
+    ['Soba Baldo', 9000, 13000, ['soba balado']],
+    ['Mie Lidi (25pcs)', 10000, 20000, ['mie lidi']],
+    ['Kripik Kaca', 10000, 11000],
+    ['Makaroni Pedas Daun Jeruk 175 Grm', 7964, 8000, ['makaroni pedas daun jeruk']],
+    ['Makaroni Ulir 175Grm', 8234, 8000, ['makaroni ulir']],
+    ['Krupuk Seblak', 6191, 8000], ['Apetito Snack Stik', 18000, 20000],
+    ['Basreng Daun Jeruk 175Grm', 6000, 8000, ['basreng daun jeruk']],
+    ['Nextar Chocopie Staw', 22000, 25000, ['nextar chocopie straw', 'nextar chocopie strawberry']],
+    ['Chupacups', 22000, 25000, ['chupa chups', 'chupacup']],
+    ['Fruta Gummy', 11000, 16000], ['Popmie Biasa Kuah', 4375, 5500],
+    ['Makaroni Bantet 1Kg', 27788, 35000], ['Seblak Rafael', 19799, 25000],
+    ['Arden Blueberry', 22000, 25000], ['Floaty', 10000, 12000],
+    ['Good Time', 22000, 25000], ['Caca', 18000, 23000], ['Cannonball', 11000, 20000],
+    ['Bonita', 22000, 25000], ['Oreo Softcake', 22000, 25000], ['OMG Snack', 18000, 28000],
+    ['Marie Gold', 22000, 25000],
+    ['Makaroni Naruto (6pcs)', 10000, 12000, ['makaroni naruto']],
+    ['Roti Aoka', 9000, 13000],
+    ['Le Mineral 1500ml Agen Mampang', 62000, 70000], ['Le Mineral 600ml Agen Mampang', 52000, 65000],
+    ['Cannonball Big Size', 22000, 26000],
+    ['Popmie Biasa Kuah Mix 1 Karton 24PCs', 108000, 130000, ['popmie biasa kuah mix', 'popmie 1 karton 24pcs']],
+    ['Nice Tissu', 5805, 6500, ['nice tissue']]
+].map(([name, buy, sell, aliases]) => (aliases ? { name, buy, sell, aliases } : { name, buy, sell }));
 
 function getCanonicalMasterPrice(name) {
     if (!name) return null;
+    const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
     const clean = String(name).trim().toLowerCase();
-    const cleanNorm = clean.replace(/[^a-z0-9]/g, '');
-
-    // 1. Exact match on name
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        if (item.name.toLowerCase() === clean) return item;
-    }
-    // 2. Normalized match on name
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        if (item.name.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanNorm) return item;
-    }
-    // 3. Match on aliases
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        if (Array.isArray(item.aliases)) {
-            for (const alias of item.aliases) {
-                if (alias.toLowerCase() === clean || alias.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanNorm) {
-                    return item;
-                }
-            }
-        }
-    }
-    // 4. Substring / contains match
-    for (const item of CANONICAL_MASTER_CATALOG) {
-        const itemNorm = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (cleanNorm.includes(itemNorm) || itemNorm.includes(cleanNorm)) {
-            return item;
-        }
-    }
-    return null;
+    const cleanNorm = norm(clean);
+    return CANONICAL_MASTER_CATALOG.find(i => i.name.toLowerCase() === clean)
+        || CANONICAL_MASTER_CATALOG.find(i => norm(i.name) === cleanNorm)
+        || CANONICAL_MASTER_CATALOG.find(i => (i.aliases || []).some(a => a.toLowerCase() === clean || norm(a) === cleanNorm))
+        || CANONICAL_MASTER_CATALOG.find(i => { const n = norm(i.name); return cleanNorm.includes(n) || n.includes(cleanNorm); })
+        || null;
 }
 
 function selfHealMasterDataPrices() {

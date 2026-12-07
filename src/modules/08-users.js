@@ -402,9 +402,9 @@ async function syncAndDownloadLatestBackup(format = 'json') {
 
     try {
         // 1. Dorong antrean outbox lokal ke cloud Supabase jika ada koneksi online
-        if (typeof processOutbox === 'function' && typeof navigator !== 'undefined' && navigator.onLine) {
+        if (typeof syncOutboxQueue === 'function' && typeof navigator !== 'undefined' && navigator.onLine) {
             try {
-                await processOutbox();
+                await syncOutboxQueue();
             } catch (err) {
                 console.warn("[AutoSync] Outbox sync warn:", err);
             }

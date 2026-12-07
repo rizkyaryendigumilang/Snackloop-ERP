@@ -148,15 +148,14 @@ async function logAuditActivity(action, target, details, prevVal = null, newVal 
 
     await idbAddAuditLog(logItem);
 
-    // Kirim mutasi jika online (graceful catch jika Supabase audit_logs belum dibuat)
+    // Kirim mutasi ke Supabase audit_logs sesuai skema SQL (tanpa id string untuk kolom BIGINT IDENTITY)
     dispatchOutboxMutation('audit_logs', 'insert', {
-        id: logItem.id,
         timestamp: logItem.timestamp,
-        operator_user: logItem.user,
-        operator_role: logItem.role,
+        user: logItem.user,
+        role: logItem.role,
         action: logItem.action,
-        target_ref: logItem.target,
-        description: logItem.details
+        target: logItem.target,
+        details: logItem.details
     });
 
     if (typeof renderAuditLogsTable === 'function') {
@@ -313,7 +312,7 @@ async function syncRestoredStateToCloud() {
             tasks.push(supabaseClient.from('returns').upsert(returnData));
         }
         if (typeof jastipData !== 'undefined' && Array.isArray(jastipData) && jastipData.length > 0) {
-            tasks.push(supabaseClient.from('jastip_orders').upsert(jastipData));
+            tasks.push(supabaseClient.from('jastip_orders').upsert(jastipData.map(({ profitPerItem, ...rest }) => rest)));
         }
         const flatTrx = getAllTransactions().map(t => ({
             id: t.id,
@@ -325,14 +324,18 @@ async function syncRestoredStateToCloud() {
             qty: t.qty,
             batch: t.batch || '-',
             buy: t.buy,
+            buy_price: t.buy,
             extra_cost: t.extraCost || 0,
             extra_cost_note: t.extraCostNote || '-',
             total_modal: t.totalModal,
             sell: t.sell,
+            sell_price: t.sell,
             total_sell: t.totalSell,
             status: t.status,
+            profit: (Number(t.profitPerItem) || 0) * (Number(t.qty) || 1),
             profit_per_item: t.profitPerItem,
-            notes: t.notes || '-'
+            notes: t.notes || '-',
+            ...(t.dueDate ? { due_date: t.dueDate } : {})
         }));
         if (flatTrx.length > 0) {
             tasks.push(supabaseClient.from('transactions').upsert(flatTrx));
@@ -652,30 +655,66 @@ function handleSyncBadgeClick() {
 }
 
 // ----------------- EKSEKUTOR ATOMIK SATUAN (FALLBACK TAHAN BANTING) ----------------- //
+const JASTIP_CORE_COLS = ['id', 'customer_name', 'customer_phone', 'customer_address', 'delivery_courier', 'tracking_number', 'currency', 'item_name', 'item_variant', 'item_qty', 'price_valas', 'catalog_rate', 'real_rate', 'total_selling_price', 'dp_amount', 'dp_status', 'remaining_payment', 'is_booked_to_finance', 'purchase_receipt_image', 'expiry_date_note', 'status', 'total_net_profit', 'order_date', 'created_at'];
+
+async function insertExpenseToCloud(row) {
+    const res = await supabaseClient.from('expenses').insert([row]).select();
+    if (!res.error) return res;
+    // Fallback jika tabel expenses cloud memakai skema (category, notes) tanpa description
+    return supabaseClient.from('expenses').insert([{
+        date: row.date,
+        category: row.category || 'Operasional',
+        amount: row.amount,
+        notes: row.description || row.notes || '-'
+    }]).select();
+}
+
+async function upsertJastipToCloud(row) {
+    const { profitPerItem, ...clean } = row || {};
+    const res = await supabaseClient.from('jastip_orders').upsert([clean]);
+    if (!res.error) return res;
+    // Fallback jika kolom lanjutan jastip belum dimigrasikan di Supabase
+    const core = {};
+    JASTIP_CORE_COLS.forEach(k => { if (clean[k] !== undefined) core[k] = clean[k]; });
+    return supabaseClient.from('jastip_orders').upsert([core]);
+}
+
 async function syncInvoicePayloadToCloud(inv) {
     if (!inv) return;
-    const cleanRow = {
-        invoice_number: inv.invoice_number,
-        date: inv.date,
-        customer_name: inv.customer_name,
-        total_amount: inv.total_amount,
-        status: inv.status,
-        notes: inv.notes || '-'
-    };
-    if (inv.isNew === false) {
-        let q = supabaseClient.from('invoices').update({
+    const isUpdateOp = inv.isNew === false || inv.isUpdate === true;
+    if (isUpdateOp) {
+        const upObj = {
             total_amount: inv.total_amount,
-            status: inv.status
-        });
-        if (inv.id && !String(inv.id).startsWith('inv_')) {
-            q = q.eq('id', inv.id);
-        } else {
-            q = q.eq('invoice_number', inv.invoice_number);
+            status: inv.status,
+            ...(inv.due_date ? { due_date: inv.due_date } : {})
+        };
+        const matchCol = (inv.id && !String(inv.id).startsWith('inv_')) ? 'id' : 'invoice_number';
+        const matchVal = matchCol === 'id' ? inv.id : inv.invoice_number;
+        let { error } = await supabaseClient.from('invoices').update(upObj).eq(matchCol, matchVal);
+        if (error && upObj.due_date) {
+            ({ error } = await supabaseClient.from('invoices').update({ total_amount: inv.total_amount, status: inv.status }).eq(matchCol, matchVal));
         }
-        const { error } = await q;
         if (error) throw error;
     } else {
-        const { data, error } = await supabaseClient.from('invoices').insert([cleanRow]).select();
+        const cleanRow = {
+            invoice_number: inv.invoice_number,
+            date: inv.date,
+            customer_name: inv.customer_name,
+            total_amount: inv.total_amount,
+            status: inv.status,
+            ...(inv.due_date ? { due_date: inv.due_date } : {}),
+            ...(inv.notes ? { notes: inv.notes } : {})
+        };
+        let { data, error } = await supabaseClient.from('invoices').insert([cleanRow]).select();
+        if (error) {
+            ({ data, error } = await supabaseClient.from('invoices').insert([{
+                invoice_number: inv.invoice_number,
+                date: inv.date,
+                customer_name: inv.customer_name,
+                total_amount: inv.total_amount,
+                status: inv.status
+            }]).select());
+        }
         if (error) throw error;
         if (data && data.length > 0 && Array.isArray(invoiceData)) {
             const localInv = invoiceData.find(i => i.invoice_number === inv.invoice_number);
@@ -713,12 +752,12 @@ const OUTBOX_SIMPLE_ROUTES = {
     INSERT_MASTER: { table: 'master', op: 'insert' },
     DELETE_MASTER: { table: 'master', op: 'delete' },
     DELETE_INVOICE: { table: 'invoices', op: 'delete' },
-    UPSERT_JASTIP: { table: 'jastip_orders', op: 'upsert', softFail: true },
+    UPSERT_JASTIP: { table: 'jastip_orders', op: 'upsert' },
     DELETE_JASTIP: { table: 'jastip_orders', op: 'delete', softFail: true },
     INSERT_RETURN: { table: 'returns', op: 'insert', unwrapData: true },
     UPDATE_RETURN: { table: 'returns', op: 'update', unwrapData: true },
     DELETE_RETURN: { table: 'returns', op: 'delete', unwrapData: true },
-    INSERT_AUDIT_LOG: { table: 'audit_logs', op: 'insert', unwrapData: true }
+    INSERT_AUDIT_LOG: { table: 'audit_logs', op: 'insert', unwrapData: true, softFail: true }
 };
 
 async function syncSingleOutboxItem(item) {
@@ -727,7 +766,9 @@ async function syncSingleOutboxItem(item) {
         const data = (route.unwrapData && item.payload && item.payload.data) ? item.payload.data : item.payload;
         try {
             let res;
-            if (route.op === 'insert') res = await supabaseClient.from(route.table).insert([data]);
+            if (route.table === 'expenses' && route.op === 'insert') res = await insertExpenseToCloud(data);
+            else if (route.table === 'jastip_orders' && route.op === 'upsert') res = await upsertJastipToCloud(data);
+            else if (route.op === 'insert') res = await supabaseClient.from(route.table).insert([data]);
             else if (route.op === 'upsert') res = await supabaseClient.from(route.table).upsert([data]);
             else if (route.op === 'update') res = await supabaseClient.from(route.table).update(data).eq('id', data.id);
             else if (route.op === 'delete') res = await supabaseClient.from(route.table).delete().eq('id', data.id || item.payload.id);
@@ -755,8 +796,16 @@ async function syncSingleOutboxItem(item) {
                 });
                 if (!rpcErr && rpcRes && rpcRes.success) {
                     rpcSuccess = true;
-                    if (rpcRes.new_trx_id) {
-                        reconcileOfflineTransactionIds([{ id: rpcRes.new_trx_id, ...trxRow }]);
+                    if (masterUp && masterUp.id) {
+                        await supabaseClient.from('master').update({ stock_qty: masterUp.newStockQty }).eq('id', masterUp.id);
+                    }
+                    const newTrxId = rpcRes.trx_id || rpcRes.new_trx_id;
+                    if (newTrxId) {
+                        reconcileOfflineTransactionIds([{ id: newTrxId, ...trxRow }]);
+                    }
+                    if (rpcRes.inv_id && invPayload?.invoice_number && Array.isArray(invoiceData)) {
+                        const localInv = invoiceData.find(i => i.invoice_number === invPayload.invoice_number);
+                        if (localInv) { localInv.id = rpcRes.inv_id; saveCacheToLocal(); }
                     }
                 }
             } catch(e) {}
@@ -835,18 +884,27 @@ async function syncSingleOutboxItem(item) {
         await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'UPDATE_TRANSACTION_STATUS') {
         if (item.payload.id && !String(item.payload.id).startsWith('trx_')) {
-            const { error } = await supabaseClient.from('transactions')
-                .update({ status: item.payload.status })
-                .eq('id', item.payload.id);
+            const upFields = { status: item.payload.status };
+            if (item.payload.totalModal !== undefined) upFields.total_modal = item.payload.totalModal;
+            if (item.payload.profitPerItem !== undefined) {
+                upFields.profit_per_item = item.payload.profitPerItem;
+            }
+            if (item.payload.profit !== undefined) {
+                upFields.profit = item.payload.profit;
+            }
+            let { error } = await supabaseClient.from('transactions').update(upFields).eq('id', item.payload.id);
+            if (error) {
+                ({ error } = await supabaseClient.from('transactions').update({ status: item.payload.status }).eq('id', item.payload.id));
+            }
             if (error) throw error;
         }
+        await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'UPDATE_TRANSACTION') {
         if (item.payload && item.payload.id && !String(item.payload.id).startsWith('trx_')) {
-            const updateData = { ...item.payload };
-            delete updateData.id;
+            const { id: trxId, invSync, ...updateData } = item.payload;
             const { error } = await supabaseClient.from('transactions')
                 .update(updateData)
-                .eq('id', item.payload.id);
+                .eq('id', trxId);
             if (error) throw error;
         }
         await syncDailyInvoiceCloud(item.payload.invSync);
@@ -1111,8 +1169,10 @@ function dispatchOutboxMutation(table, action, payload) {
             throw new Error('Supabase client unavailable');
         }
         if (action === 'insert') {
-            const { error } = await supabaseClient.from(table).insert(Array.isArray(payload) ? payload : [payload]);
-            if (error) throw error;
+            const res = table === 'expenses'
+                ? await insertExpenseToCloud(payload)
+                : await supabaseClient.from(table).insert(Array.isArray(payload) ? payload : [payload]);
+            if (res.error) throw res.error;
         } else if (action === 'update') {
             const { error } = await supabaseClient.from(table).update(payload).eq('id', payload.id);
             if (error) throw error;
@@ -1627,6 +1687,7 @@ function _handleRealtimeTransactions(payload) {
             sell: Number(t.sell ?? t.sell_price) || 0,
             totalSell: Number(t.total_sell) || 0,
             status: t.status,
+            dueDate: t.due_date || null,
             profitPerItem: isSuperAdmin ? (Number(t.profit_per_item ?? t.profit) || 0) : 0,
             notes: t.notes || '-'
         };
@@ -1674,6 +1735,7 @@ function _handleRealtimeTransactions(payload) {
                     sell: Number(t.sell ?? t.sell_price) || 0,
                     totalSell: Number(t.total_sell) || 0,
                     status: t.status,
+                    dueDate: t.due_date !== undefined ? (t.due_date || null) : (list[idx].dueDate || null),
                     profitPerItem: isSuperAdmin ? (Number(t.profit_per_item ?? t.profit) || oldProfit) : oldProfit,
                     notes: t.notes || '-'
                 };

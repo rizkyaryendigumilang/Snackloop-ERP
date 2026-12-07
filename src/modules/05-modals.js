@@ -95,8 +95,7 @@ function createNewMonthSheet() {
         const val = inputField.value; 
         if(val) {
             const [y, m] = val.split('-');
-            const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-            const formattedMonthKey = `${monthNames[parseInt(m, 10) - 1]} ${y}`;
+            const formattedMonthKey = `${MONTH_NAMES[parseInt(m, 10) - 1]} ${y}`;
             activeTransactionYear = y;
             isTransactionMonthsExpanded = true;
             shouldAnimateTransactionMonths = true;

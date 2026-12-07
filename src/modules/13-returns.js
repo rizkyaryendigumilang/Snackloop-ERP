@@ -343,11 +343,14 @@ function saveReturnRecord(e) {
             source: agent,
             qty: -qty,
             buy: buy,
+            buy_price: buy,
             extra_cost: 0,
             total_modal: -totalModal,
             sell: sell,
+            sell_price: sell,
             total_sell: -totalSell,
             status: 'Belum Lunas',
+            profit: (sell - buy) * -qty,
             profit_per_item: (sell - buy),
             notes: `[RETUR] ${reason} - Ref: ${returnCode}`
         });
@@ -356,6 +359,7 @@ function saveReturnRecord(e) {
         // Toko tidak bayar (potong omzet)
         const negativeTrx = {
             id: Date.now() + 1,
+            monthKey: monthKey,
             date: date,
             customer: customer,
             itemName: itemName,
@@ -395,11 +399,14 @@ function saveReturnRecord(e) {
             source: agent,
             qty: -qty,
             buy: buy,
+            buy_price: buy,
             extra_cost: 0,
             total_modal: -totalModal,
             sell: sell,
+            sell_price: sell,
             total_sell: -totalSell,
             status: 'Belum Lunas',
+            profit: (sell - buy) * -qty,
             profit_per_item: (sell - buy),
             notes: `[RETUR WRITE-OFF] ${reason} - Ref: ${returnCode}`
         });
@@ -414,7 +421,7 @@ function saveReturnRecord(e) {
     if (actionType === 'potong_tagihan' || actionType === 'beban_rusak') {
         const invSync = typeof syncDailyInvoiceForCustomerDate === 'function' ? syncDailyInvoiceForCustomerDate(customer, date) : null;
         if (invSync && invSync.inv && typeof syncInvoicePayloadToCloud === 'function' && navigator.onLine) {
-            syncInvoicePayloadToCloud({ ...invSync.inv, isUpdate: true }).catch(() => {});
+            syncInvoicePayloadToCloud({ ...invSync.inv, isNew: false }).catch(() => {});
         }
     }
 

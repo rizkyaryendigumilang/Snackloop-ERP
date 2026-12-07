@@ -506,6 +506,10 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
                     });
                     if (!rpcErr && rpcRes && rpcRes.trx_id) {
                         newTrxData.id = rpcRes.trx_id;
+                        if (rpcRes.inv_id && targetInv) targetInv.id = rpcRes.inv_id;
+                        if (masterUpdateInfo) {
+                            await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
+                        }
                         atomicSuccess = true;
                     }
                 } catch(e) {
@@ -523,35 +527,14 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
                 const { data: trxRes, error: trxErr } = await supabaseClient.from('transactions').insert([dbTrxPayload]).select();
                 if(trxErr) throw trxErr;
                 if(trxRes && trxRes.length > 0) newTrxData.id = trxRes[0].id;
-                
-                if (isNewInvoice) {
-                    const { data: invRes } = await supabaseClient.from('invoices').insert([{
-                        invoice_number: invNumber,
-                        date: date,
-                        customer_name: customer,
-                        total_amount: dbInvPayload.total_amount,
-                        status: dbInvPayload.status,
-                        notes: notes
-                    }]).select();
-                    if (invRes && invRes.length > 0 && targetInv) {
-                        targetInv.id = invRes[0].id;
-                    }
-                } else if (targetInv) {
-                    let q = supabaseClient.from('invoices').update({
-                        total_amount: targetInv.total_amount,
-                        status: targetInv.status
-                    });
-                    if (targetInv.id && !String(targetInv.id).startsWith('inv_')) {
-                        q = q.eq('id', targetInv.id);
-                    } else {
-                        q = q.eq('invoice_number', targetInv.invoice_number);
-                    }
-                    await q;
+
+                if (typeof syncInvoicePayloadToCloud === 'function') {
+                    await syncInvoicePayloadToCloud(dbInvPayload);
                 }
-                saveCacheToLocal();
-                renderTransactionsForActiveSheet();
-                renderInvoicesTable();
             }
+            saveCacheToLocal();
+            renderTransactionsForActiveSheet();
+            renderInvoicesTable();
         });
 
         logAuditActivity('TRANSACTION_CREATE', invNumber, `Transaksi baru: ${qty}x ${itemName} ke ${customer} senilai Rp ${totalSellComputed.toLocaleString()} (${status})`);
@@ -764,15 +747,13 @@ function renderInvoiceAgingCards() {
 // =========================================================================
 // MONTHLY GROUPING & PAGINASI INVOICE (DOM & RENDERING PERFORMANCE)
 // =========================================================================
-const INVOICE_MONTH_ORDER = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-
 function getInvoiceMonthKey(dateStr) {
     if (!dateStr || typeof dateStr !== 'string') return 'Lainnya';
     const parts = dateStr.split('-');
     if (parts.length >= 2) {
         const mIdx = parseInt(parts[1], 10) - 1;
         if (mIdx >= 0 && mIdx < 12) {
-            return `${INVOICE_MONTH_ORDER[mIdx]} ${parts[0]}`;
+            return `${MONTH_NAMES[mIdx]} ${parts[0]}`;
         }
     }
     return 'Lainnya';
@@ -1325,59 +1306,15 @@ function generateWaTemplateMessage() {
     const biz = (appSettings?.businessName || 'SnackLoop ERP').trim();
     const bank = (appSettings?.bankAccount || 'BCA 12345678 a/n SnackLoop').trim();
     const { customerName, invoiceNumber, date, amount, days } = currentWaInvoiceContext;
-    const formattedAmount = amount.toLocaleString('id-ID');
-
-    let msg = '';
-    switch (currentWaSelectedTemplate) {
-        case 'soft':
-            msg = `Halo Kak *${customerName}*, salam hangat dari *${biz}* 🙏\n\n` +
-                  `Berikut kami kirimkan rincian nota pesanan snack Anda:\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}*\n` +
-                  `• Tagihan   : *Rp ${formattedAmount}*\n\n` +
-                  `Pembayaran dapat ditransfer ke rekening resmi kami:\n` +
-                  `🏦 *${bank}*\n\n` +
-                  `Mohon konfirmasi bukti transfer jika sudah melakukan pembayaran ya Kak. Terima kasih banyak atas kerjasamanya! 😊`;
-            break;
-        case 'due':
-            msg = `Halo Kak *${customerName}*, semoga usaha dan toko Anda semakin laris berkah.\n\n` +
-                  `Kami mengonfirmasikan bahwa nota pesanan SnackLoop berikut hari ini telah jatuh tempo pembayaran:\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}* (${days} hari berjalan)\n` +
-                  `• Tagihan   : *Rp ${formattedAmount}*\n\n` +
-                  `Mohon kesediaannya untuk melakukan transfer pelunasan ke rekening resmi:\n` +
-                  `🏦 *${bank}*\n\n` +
-                  `Jika snack di toko sudah habis terjual atau ada retur yang perlu dicatat, silakan kabari kami. Terima kasih! 🙏`;
-            break;
-        case 'overdue':
-            msg = `*PEMBERITAHUAN JATUH TEMPO & PENAGIHAN PIUTANG*\n` +
-                  `*${biz}*\n` +
-                  `-----------------------------------------\n` +
-                  `Kepada Yth. Kak *${customerName}*,\n\n` +
-                  `Sistem kami mencatat tagihan transaksi Anda telah melewati batas tempo pembayaran (*${days} hari tertunggak*):\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}*\n` +
-                  `• Total     : *Rp ${formattedAmount}*\n\n` +
-                  `Mohon segera melakukan pelunasan ke rekening resmi kami:\n` +
-                  `🏦 *${bank}*\n\n` +
-                  `Harap kirimkan foto bukti transfer agar pengiriman dan proses pesanan snack berikutnya dapat kami jadwalkan tanpa kendala. Terima kasih atas pengertian dan kerjasamanya.`;
-            break;
-        case 'paid':
-            msg = `*KWITANSI PEMBAYARAN RESMI*\n` +
-                  `*${biz}*\n` +
-                  `-----------------------------------------\n` +
-                  `Yth. Kak *${customerName}*,\n\n` +
-                  `Alhamdulillah, pembayaran untuk nota pesanan berikut telah kami terima dengan baik:\n` +
-                  `• No. Nota  : *${invoiceNumber}*\n` +
-                  `• Tanggal   : *${date}*\n` +
-                  `• Jumlah    : *Rp ${formattedAmount}*\n` +
-                  `• Status    : *LUNAS (Lunas Penuh)* ✅\n\n` +
-                  `Pembayaran sudah tercatat rapi di sistem kami. Terima kasih banyak telah bermitra dengan *${biz}*! 🙏`;
-            break;
-    }
-
+    const amt = amount.toLocaleString('id-ID');
+    const templates = {
+        soft: `Halo Kak *${customerName}*, salam hangat dari *${biz}* 🙏\n\nBerikut kami kirimkan rincian nota pesanan snack Anda:\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}*\n• Tagihan   : *Rp ${amt}*\n\nPembayaran dapat ditransfer ke rekening resmi kami:\n🏦 *${bank}*\n\nMohon konfirmasi bukti transfer jika sudah melakukan pembayaran ya Kak. Terima kasih banyak atas kerjasamanya! 😊`,
+        due: `Halo Kak *${customerName}*, semoga usaha dan toko Anda semakin laris berkah.\n\nKami mengonfirmasikan bahwa nota pesanan SnackLoop berikut hari ini telah jatuh tempo pembayaran:\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}* (${days} hari berjalan)\n• Tagihan   : *Rp ${amt}*\n\nMohon kesediaannya untuk melakukan transfer pelunasan ke rekening resmi:\n🏦 *${bank}*\n\nJika snack di toko sudah habis terjual atau ada retur yang perlu dicatat, silakan kabari kami. Terima kasih! 🙏`,
+        overdue: `*PEMBERITAHUAN JATUH TEMPO & PENAGIHAN PIUTANG*\n*${biz}*\n-----------------------------------------\nKepada Yth. Kak *${customerName}*,\n\nSistem kami mencatat tagihan transaksi Anda telah melewati batas tempo pembayaran (*${days} hari tertunggak*):\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}*\n• Total     : *Rp ${amt}*\n\nMohon segera melakukan pelunasan ke rekening resmi kami:\n🏦 *${bank}*\n\nHarap kirimkan foto bukti transfer agar pengiriman dan proses pesanan snack berikutnya dapat kami jadwalkan tanpa kendala. Terima kasih atas pengertian dan kerjasamanya.`,
+        paid: `*KWITANSI PEMBAYARAN RESMI*\n*${biz}*\n-----------------------------------------\nYth. Kak *${customerName}*,\n\nAlhamdulillah, pembayaran untuk nota pesanan berikut telah kami terima dengan baik:\n• No. Nota  : *${invoiceNumber}*\n• Tanggal   : *${date}*\n• Jumlah    : *Rp ${amt}*\n• Status    : *LUNAS (Lunas Penuh)* ✅\n\nPembayaran sudah tercatat rapi di sistem kami. Terima kasih banyak telah bermitra dengan *${biz}*! 🙏`
+    };
     const textarea = document.getElementById('wa-modal-textarea');
-    if (textarea) textarea.value = msg;
+    if (textarea) textarea.value = templates[currentWaSelectedTemplate] || '';
 }
 
 async function copyWaMessageToClipboard() {
@@ -1418,9 +1355,7 @@ function openWaWithCurrentMessage() {
     const textarea = document.getElementById('wa-modal-textarea');
     const msg = textarea ? textarea.value : '';
     const phoneInput = document.getElementById('wa-modal-phone');
-    const phone = (typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(phoneInput ? phoneInput.value : '', appSettings?.whatsappPhone)
-        : String(phoneInput ? phoneInput.value : '').replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
+    const phone = normalizeWaPhone(phoneInput?.value, appSettings?.whatsappPhone || '628123456789');
 
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
 }
@@ -1576,9 +1511,7 @@ function renderCustomerLeaderboard() {
 
 function sendCustomerRewardWA(cName, totalSpent, orderCount) {
     const custObj = customerData.find(c => c.name && c.name.toLowerCase() === cName.toLowerCase());
-    const phone = (typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone)
-        : String(custObj?.phone || appSettings?.whatsappPhone || '').replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
+    const phone = normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone || '628123456789');
 
     const biz = (appSettings && appSettings.businessName) ? appSettings.businessName : 'SnackLoop ERP';
     const msg = `Halo Kak ${cName}, terima kasih atas kemitraannya dengan ${biz}.\n\n` +
@@ -2691,6 +2624,7 @@ async function updateTrxStatus(id, newStatus) {
             status: newStatus, 
             invSync,
             totalModal: trx ? trx.totalModal : 0,
+            profit: trx ? (trx.profitPerItem * (Number(trx.qty) || 1)) : 0,
             profitPerItem: trx ? trx.profitPerItem : 0
         }
     }, async () => {
@@ -2880,8 +2814,7 @@ async function saveEditTrx(event) {
 
     // Determine new month key from newDate (e.g. '2026-11-20' -> 'Nov 2026')
     const dateObj = new Date(newDate + 'T00:00:00');
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agt", "Sep", "Okt", "Nov", "Des"];
-    const newMonthKey = `${monthNames[dateObj.getMonth()]} ${dateObj.getFullYear()}`;
+    const newMonthKey = `${MONTH_NAMES[dateObj.getMonth()]} ${dateObj.getFullYear()}`;
 
     // Find the transaction in oldMonth list
     let targetList = transactionData[oldMonth] || [];
@@ -2963,48 +2896,38 @@ async function saveEditTrx(event) {
     showNotification("Sukses", `Transaksi ${newItemName} berhasil diperbarui!`, "success");
     logAuditActivity('TRX_EDIT', String(id), `Mengubah transaksi ${newItemName} (${newCustomer}) - Qty: ${newQty}, Jual: Rp ${newTotalSell.toLocaleString('id-ID')}, Status: ${newStatus}`);
 
+    const cloudTrxUpdate = {
+        month_key: newMonthKey,
+        date: newDate,
+        customer: newCustomer,
+        item_name: newItemName,
+        source: newSource,
+        qty: newQty,
+        buy: newBuy,
+        buy_price: newBuy,
+        total_modal: newTotalModal,
+        sell: newSell,
+        sell_price: newSell,
+        total_sell: newTotalSell,
+        status: newStatus,
+        profit: (newProfitPerItem * newQty),
+        profit_per_item: newProfitPerItem,
+        extra_cost: newExtraCost,
+        extra_cost_note: newExtraCostNote,
+        notes: newNotes,
+        ...(trx.dueDate ? { due_date: trx.dueDate } : {})
+    };
+
     // Dispatch Supabase mutation
     dispatchMutation({
         type: 'UPDATE_TRANSACTION',
-        payload: {
-            id: trx.id,
-            month_key: newMonthKey,
-            date: newDate,
-            customer: newCustomer,
-            item_name: newItemName,
-            source: newSource,
-            qty: newQty,
-            buy: newBuy,
-            total_modal: newTotalModal,
-            sell: newSell,
-            total_sell: newTotalSell,
-            status: newStatus,
-            profit_per_item: newProfitPerItem,
-            extra_cost: newExtraCost,
-            extra_cost_note: newExtraCostNote,
-            notes: newNotes
-        }
+        payload: { id: trx.id, invSync, ...cloudTrxUpdate }
     }, async () => {
         if (!String(id).startsWith('trx_')) {
-            const { error } = await supabaseClient.from('transactions').update({
-                month_key: newMonthKey,
-                date: newDate,
-                customer: newCustomer,
-                item_name: newItemName,
-                source: newSource,
-                qty: newQty,
-                buy: newBuy,
-                total_modal: newTotalModal,
-                sell: newSell,
-                total_sell: newTotalSell,
-                status: newStatus,
-                profit_per_item: newProfitPerItem,
-                extra_cost: newExtraCost,
-                extra_cost_note: newExtraCostNote,
-                notes: newNotes
-            }).eq('id', id);
+            const { error } = await supabaseClient.from('transactions').update(cloudTrxUpdate).eq('id', id);
             if (error) throw error;
         }
+        if (typeof syncDailyInvoiceCloud === 'function') await syncDailyInvoiceCloud(invSync);
     });
 }
 
@@ -3123,9 +3046,7 @@ async function sendWhatsAppOnly(trxId) {
     });
 
     const custObj = customerData.find(c => c.name === targetTrx.customer);
-    const phone = (typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone)
-        : String(custObj?.phone || appSettings?.whatsappPhone || '').replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
+    const phone = normalizeWaPhone(custObj?.phone, appSettings?.whatsappPhone || '628123456789');
 
     const bizTitle = (appSettings?.businessName || 'SNACKLOOP').toUpperCase();
     let msg = `*NOTA ${bizTitle} (${targetTrx.monthKey})*\n`;
@@ -3171,7 +3092,7 @@ async function saveExpense() {
         type: 'INSERT_EXPENSE',
         payload: { date, description, amount }
     }, async () => {
-        const { data, error } = await supabaseClient.from('expenses').insert([{ date, description, amount }]).select();
+        const { data, error } = await insertExpenseToCloud({ date, description, amount });
         if(error) throw error;
         if(data && data.length > 0) tempExp.id = data[0].id;
     });
@@ -3625,26 +3546,22 @@ function renderArAgingTableOnly() {
     const bank = (appSettings && appSettings.bankAccount) ? appSettings.bankAccount : 'BCA 12345678 a/n SnackLoop';
     const canMarkPaid = currentRole === 'super_admin' || currentRole === 'staff_rekap';
 
+    const tierStyles = {
+        tier1: ['bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800', 'fa-circle-check', t => `${t.diffDays}h (Lancar)`],
+        tier2: ['bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800', 'fa-clock', t => `${t.diffDays}h (Perhatian)`],
+        tier3: ['bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800', 'fa-triangle-exclamation', t => t.isOverdue ? `Telat ${t.overdueDays} hr` : `${t.diffDays}h (Tempo)`],
+        tier4: ['bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-800', 'fa-circle-radiation', t => `${t.diffDays}h (Macet)`]
+    };
+
     const uRows = filtered.map(t => {
         const btnLunasi = canMarkPaid ? `<button onclick="updateTrxStatus('${t.id}', 'Lunas')" class="bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold shadow-sm transition">Lunasi</button>` : '-';
-        const phone = (typeof normalizeWaPhone === 'function'
-            ? normalizeWaPhone(custMap.get(t.customer), defaultPhone)
-            : String(custMap.get(t.customer) || defaultPhone).replace(/\D/g, '').replace(/^0/, '62')) || '628123456789';
-
-        let agingBadge = '';
-        if (t.tierKey === 'tier1') {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"><i class="fa-solid fa-circle-check text-[9px]"></i> ${t.diffDays}h (Lancar)</span>`;
-        } else if (t.tierKey === 'tier2') {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800"><i class="fa-solid fa-clock text-[9px]"></i> ${t.diffDays}h (Perhatian)</span>`;
-        } else if (t.tierKey === 'tier3') {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"><i class="fa-solid fa-triangle-exclamation text-[9px]"></i> ${t.isOverdue ? `Telat ${t.overdueDays} hr` : `${t.diffDays}h (Tempo)`}</span>`;
-        } else {
-            agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-800"><i class="fa-solid fa-circle-radiation text-[9px]"></i> ${t.diffDays}h (Macet)</span>`;
-        }
+        const phone = normalizeWaPhone(custMap.get(t.customer), defaultPhone);
+        const [cls, icon, fmt] = tierStyles[t.tierKey] || tierStyles.tier4;
+        const agingBadge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${cls}"><i class="fa-solid ${icon} text-[9px]"></i> ${fmt(t)}</span>`;
 
         const dueInfo = t.dueDate ? `<span class="text-[9px] opacity-70 block font-mono mt-0.5"><i class="fa-regular fa-calendar-check text-[8px] mr-1"></i>Tempo: ${escapeHtml(t.dueDate)}</span>` : '';
 
-        const waText = `Halo Kak ${t.customer}, salam dari ${appSettings.bizName || 'SnackLoop'}.\n\nKami mengonfirmasi tagihan pesanan ${t.itemName} (${t.qty} pcs) sebesar Rp ${(Number(t.totalSell) || 0).toLocaleString('id-ID')} yang tercatat pada tanggal ${t.date} (${t.diffDays} hari lalu)${t.dueDate ? `, dengan jatuh tempo: ${t.dueDate}` : ''}.\n\nPembayaran dapat ditransfer ke:\n${bank}\n\nMohon konfirmasi jika sudah ditransfer. Terima kasih banyak atas kerjasamanya! 🙏`;
+        const waText = `Halo Kak ${t.customer}, salam dari ${appSettings.businessName || 'SnackLoop'}.\n\nKami mengonfirmasi tagihan pesanan ${t.itemName} (${t.qty} pcs) sebesar Rp ${(Number(t.totalSell) || 0).toLocaleString('id-ID')} yang tercatat pada tanggal ${t.date} (${t.diffDays} hari lalu)${t.dueDate ? `, dengan jatuh tempo: ${t.dueDate}` : ''}.\n\nPembayaran dapat ditransfer ke:\n${bank}\n\nMohon konfirmasi jika sudah ditransfer. Terima kasih banyak atas kerjasamanya! 🙏`;
         const safeWaParam = encodeURIComponent(waText).replace(/'/g, "%27");
         const waBtn = `<button onclick="window.open('https://wa.me/${phone}?text=${safeWaParam}', '_blank')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-bold shadow-sm flex items-center justify-center gap-1 mx-auto transition"><i class="fa-brands fa-whatsapp text-xs"></i> Tagih</button>`;
 
@@ -4239,29 +4156,17 @@ async function saveBulkTransactions() {
                 reconcileOfflineTransactionIds(insertedTrx);
             }
         }
-        if (isNewInvoice) {
-            const { data: invRes } = await supabaseClient.from('invoices').insert([{
+        if (typeof syncInvoicePayloadToCloud === 'function') {
+            await syncInvoicePayloadToCloud({
+                id: existingInv.id,
                 invoice_number: invNumber,
                 date: date,
                 customer_name: customer,
                 total_amount: existingInv.total_amount,
                 status: existingInv.status,
-                notes: existingInv.notes
-            }]).select();
-            if (invRes && invRes.length > 0) {
-                existingInv.id = invRes[0].id;
-            }
-        } else {
-            let q = supabaseClient.from('invoices').update({
-                total_amount: existingInv.total_amount,
-                status: existingInv.status
+                notes: existingInv.notes,
+                isNew: isNewInvoice
             });
-            if (existingInv.id && !String(existingInv.id).startsWith('inv_')) {
-                q = q.eq('id', existingInv.id);
-            } else {
-                q = q.eq('invoice_number', existingInv.invoice_number);
-            }
-            await q;
         }
         saveCacheToLocal();
         renderTransactionsForActiveSheet();

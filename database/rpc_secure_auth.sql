@@ -242,7 +242,7 @@ BEGIN
     END IF;
 
     -- Cegah penghapusan akun super admin utama
-    IF LOWER(v_target.username) = 'admin' OR LOWER(v_target.username) = 'admin_kiky' THEN
+    IF LOWER(v_target.username) = 'admin' THEN
         RAISE EXCEPTION 'Akses Ditolak: Akun Super Admin utama tidak boleh dihapus.';
     END IF;
 

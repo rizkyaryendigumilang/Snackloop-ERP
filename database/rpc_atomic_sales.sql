@@ -68,7 +68,8 @@ BEGIN
         month_key,
         notes,
         extra_cost,
-        extra_cost_note
+        extra_cost_note,
+        due_date
     ) VALUES (
         (p_trx->>'date')::TEXT,
         (p_trx->>'customer')::TEXT,
@@ -76,16 +77,17 @@ BEGIN
         (p_trx->>'source')::TEXT,
         (p_trx->>'batch')::TEXT,
         (p_trx->>'qty')::INT,
-        (p_trx->>'buy_price')::NUMERIC,
-        (p_trx->>'sell_price')::NUMERIC,
+        COALESCE((p_trx->>'buy_price')::NUMERIC, (p_trx->>'buy')::NUMERIC, 0),
+        COALESCE((p_trx->>'sell_price')::NUMERIC, (p_trx->>'sell')::NUMERIC, 0),
         (p_trx->>'total_sell')::NUMERIC,
         (p_trx->>'total_modal')::NUMERIC,
-        (p_trx->>'profit')::NUMERIC,
+        COALESCE((p_trx->>'profit')::NUMERIC, (p_trx->>'profit_per_item')::NUMERIC, 0),
         (p_trx->>'status')::TEXT,
         (p_trx->>'month_key')::TEXT,
         (p_trx->>'notes')::TEXT,
         COALESCE((p_trx->>'extra_cost')::NUMERIC, 0),
-        (p_trx->>'extra_cost_note')::TEXT
+        (p_trx->>'extra_cost_note')::TEXT,
+        NULLIF(p_trx->>'due_date', '')::DATE
     )
     RETURNING id INTO v_new_trx_id;
 
@@ -97,6 +99,8 @@ BEGIN
             customer_name,
             total_amount,
             status,
+            due_date,
+            notes,
             item_details
         ) VALUES (
             (p_inv->>'invoice_number')::TEXT,
@@ -104,6 +108,8 @@ BEGIN
             (p_inv->>'customer_name')::TEXT,
             (p_inv->>'total_amount')::NUMERIC,
             COALESCE((p_inv->>'status')::TEXT, 'Belum Lunas'),
+            NULLIF(p_inv->>'due_date', '')::DATE,
+            (p_inv->>'notes')::TEXT,
             p_inv->'item_details'
         )
         RETURNING id INTO v_new_inv_id;

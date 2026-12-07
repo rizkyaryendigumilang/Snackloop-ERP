@@ -1,5 +1,5 @@
-// SnackLoop ERP Service Worker v36 (Mobile Bottom Navbar Polish & Instant Cloud Sync)
-const CACHE_NAME = 'snackloop-cache-v36';
+// SnackLoop ERP Service Worker v37 (Full Schema Alignment & Outbox Sync Fixes)
+const CACHE_NAME = 'snackloop-cache-v37';
 
 // 1. Core Local App Shell Assets
 const STATIC_ASSETS = [

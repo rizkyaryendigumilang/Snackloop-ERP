@@ -87,13 +87,8 @@ function openSettingsModal(initialTab = 'profile') {
     // Update status pengguna Helpdesk SSO
     const helpUserIndicator = document.getElementById('helpdesk-user-indicator');
     if (helpUserIndicator) {
-        const u = currentUser || 'Tamu / Sesi Aktif';
-        let r = 'Kasir';
-        if (currentRole === 'super_admin') r = 'Super Admin';
-        else if (currentRole === 'staff_rekap') r = 'Staff Rekap';
-        else if (currentRole === 'view') r = 'Viewer';
-        else if (currentRole) r = currentRole;
-        helpUserIndicator.innerText = `${u} • ${r}`;
+        const roleLabels = { super_admin: 'Super Admin', staff_rekap: 'Staff Rekap', view: 'Viewer' };
+        helpUserIndicator.innerText = `${currentUser || 'Tamu / Sesi Aktif'} • ${roleLabels[currentRole] || currentRole || 'Kasir'}`;
     }
 
     switchSettingsTab(initialTab);
