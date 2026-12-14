@@ -154,23 +154,27 @@ jobs:
           printf '%s\n' "$VPS_KEY" | tr -d '\r' > "$HOME/.ssh/id_deploy"
           chmod 600 "$HOME/.ssh/id_deploy"
 
-          # Deteksi port SSH aktif (prioritaskan VPS_PORT, fallback ke 22)
+          # Deteksi port SSH aktif (prioritaskan VPS_PORT, fallback ke 22 jika diperlukan)
           CHOSEN_PORT="$VPS_PORT"
-          if nc -z -w 3 "$VPS_HOST" "$CHOSEN_PORT" 2>/dev/null; then
+          if nc -z -w 5 "$VPS_HOST" "$CHOSEN_PORT" 2>/dev/null; then
             echo "SSH Port aktif terdeteksi: $CHOSEN_PORT"
-          elif [ "$CHOSEN_PORT" != "22" ] && nc -z -w 3 "$VPS_HOST" 22 2>/dev/null; then
+          elif [ "$CHOSEN_PORT" != "22" ] && nc -z -w 5 "$VPS_HOST" 22 2>/dev/null; then
             CHOSEN_PORT="22"
             echo "Fallback ke SSH Port: 22"
+          else
+            echo "::warning::Probe TCP port $CHOSEN_PORT/22 timeout; tetap mencoba koneksi SSH ke port $CHOSEN_PORT"
           fi
           echo "ACTIVE_SSH_PORT=$CHOSEN_PORT" >> "$GITHUB_ENV"
 
-          # Terapkan verifikasi host key dengan auto-scan port aktif sebagai fallback
+          # Terapkan verifikasi host key (scan hanya jika VPS_KNOWN_HOSTS belum memuat host)
           if [ -n "${VPS_KNOWN_HOSTS:-}" ]; then
             printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           else
             touch "$HOME/.ssh/known_hosts"
           fi
-          ssh-keyscan -p "$CHOSEN_PORT" "$VPS_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+          if ! ssh-keygen -F "$VPS_HOST" -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1; then
+            ssh-keyscan -T 5 -p "$CHOSEN_PORT" "$VPS_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+          fi
           chmod 600 "$HOME/.ssh/known_hosts"
 
           # Konfigurasi SSH Client dengan ControlMaster multiplexing untuk mencegah connection timeout dan rate limiting
@@ -183,7 +187,7 @@ jobs:
             "  IdentitiesOnly yes" \
             "  StrictHostKeyChecking accept-new" \
             "  UserKnownHostsFile $HOME/.ssh/known_hosts" \
-            "  ConnectTimeout 20" \
+            "  ConnectTimeout 30" \
             "  ServerAliveInterval 10" \
             "  ServerAliveCountMax 3" \
             "  ControlMaster auto" \
@@ -195,11 +199,33 @@ jobs:
       - name: Upload bundle and deployment script
         run: |
           set -euo pipefail
-          chmod +x scripts/deploy-remote.sh
-          scp ./artifact/web-dist.tar.gz vps-deploy:web-dist-${GITHUB_SHA}.tar.gz
-          scp ./scripts/deploy-remote.sh vps-deploy:deploy-remote.sh
+          cp ./artifact/web-dist.tar.gz "./artifact/web-dist-${GITHUB_SHA}.tar.gz"
+          cp ./scripts/deploy-remote.sh "./artifact/deploy-remote.sh"
+          chmod +x "./artifact/deploy-remote.sh"
+          for attempt in 1 2 3; do
+            echo "Attempt $attempt: Uploading bundle and deployment script..."
+            if scp "./artifact/web-dist-${GITHUB_SHA}.tar.gz" "./artifact/deploy-remote.sh" "vps-deploy:~/"; then
+              break
+            elif scp -O "./artifact/web-dist-${GITHUB_SHA}.tar.gz" "./artifact/deploy-remote.sh" "vps-deploy:~/"; then
+              break
+            elif [ "$attempt" -eq 3 ]; then
+              echo "::error::SSH/SCP upload failed after 3 attempts on port ${ACTIVE_SSH_PORT:-unknown}. Cek firewall/fail2ban atau secret VPS_HOST/VPS_SSH_PORT."
+              exit 1
+            fi
+            sleep 5
+          done
 
       - name: Deploy with atomic backup, sync, and verified rollback
         run: |
           set -euo pipefail
-          ssh vps-deploy "bash ~/deploy-remote.sh '/srv/www/snackloop' 'snackloop' '${GITHUB_SHA}' < /dev/null && rm -f ~/deploy-remote.sh"
+          for attempt in 1 2; do
+            rc=0
+            ssh vps-deploy "bash ~/deploy-remote.sh '/srv/www/snackloop' 'snackloop' '${GITHUB_SHA}' < /dev/null && rm -f ~/deploy-remote.sh" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              break
+            elif [ "$rc" -ne 255 ] || [ "$attempt" -eq 2 ]; then
+              exit "$rc"
+            fi
+            echo "SSH transport interrupted (255), retrying deploy in 5s..."
+            sleep 5
+          done
