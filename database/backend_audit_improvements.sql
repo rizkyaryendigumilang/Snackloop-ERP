@@ -181,11 +181,13 @@ END $$;
 -- -------------------------------------------------------------------------
 -- Memungkinkan kasir/owner memuat halaman transaksi secara bertahap
 -- dengan filter bulan dan pencarian dinamis langsung di level PostgreSQL.
+DROP FUNCTION IF EXISTS get_transactions_paginated(TEXT, INT, INT, TEXT);
 CREATE OR REPLACE FUNCTION get_transactions_paginated(
     p_month_key TEXT DEFAULT NULL,
     p_page INT DEFAULT 1,
     p_page_size INT DEFAULT 25,
-    p_search TEXT DEFAULT NULL
+    p_search TEXT DEFAULT NULL,
+    p_role TEXT DEFAULT 'view'
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -195,6 +197,7 @@ DECLARE
     v_offset INT;
     v_total_count BIGINT;
     v_rows JSONB;
+    v_is_super_admin BOOLEAN := (COALESCE(p_role, 'view') = 'super_admin');
 BEGIN
     p_page := GREATEST(1, COALESCE(p_page, 1));
     p_page_size := GREATEST(1, LEAST(100, COALESCE(p_page_size, 25)));
@@ -210,7 +213,7 @@ BEGIN
           t.item_name ILIKE '%' || p_search || '%'
       );
 
-    -- 2. Ambil data terpaginasi dengan sorting stabil
+    -- 2. Ambil data terpaginasi dengan sorting stabil (masking harga beli/laba non-super_admin)
     SELECT COALESCE(jsonb_agg(to_jsonb(sub)), '[]'::JSONB) INTO v_rows
     FROM (
         SELECT 
@@ -222,11 +225,11 @@ BEGIN
             t.source, 
             t.batch, 
             t.qty, 
-            t.buy_price, 
+            CASE WHEN v_is_super_admin THEN t.buy_price ELSE 0 END AS buy_price, 
             t.sell_price, 
             t.total_sell, 
-            t.total_modal, 
-            t.profit,
+            CASE WHEN v_is_super_admin THEN t.total_modal ELSE 0 END AS total_modal, 
+            CASE WHEN v_is_super_admin THEN t.profit ELSE 0 END AS profit,
             t.status, 
             t.notes, 
             t.extra_cost, 

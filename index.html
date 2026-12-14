@@ -699,7 +699,8 @@
                                 <kbd class="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-400 bg-slate-100 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700 rounded-md absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">Ctrl K</kbd>
                             </div>
 
-                            <div class="flex items-center space-x-2 text-xs">
+                            <div class="flex items-center space-x-2 text-xs flex-wrap gap-y-2">
+                                <button type="button" onclick="openServerArchiveSearchModal()" class="px-3 py-1.5 rounded-lg font-semibold border theme-input hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 transition flex items-center gap-1.5" title="Cari Arsip Transaksi Langsung di Server"><i class="fa-solid fa-cloud"></i> Arsip Server</button>
                                 <span class="font-bold opacity-70" data-i18n="lbl_filter">Filter:</span>
                                 <button onclick="filterTrxStatus('all')" id="filter-btn-all" class="px-3 py-1.5 rounded-lg font-bold bg-indigo-600 text-white transition" data-i18n="filter_all">Semua</button>
                                 <button onclick="filterTrxStatus('Lunas')" id="filter-btn-lunas" class="px-3 py-1.5 rounded-lg font-bold theme-btn-filter transition" data-i18n="opt_paid">Lunas</button>
@@ -1537,10 +1538,15 @@
                     <div class="theme-card rounded-2xl border shadow-sm p-6 space-y-4">
                         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-inherit pb-3">
                             <h3 class="text-base font-bold">Daftar Master Produk</h3>
-                            <div class="relative w-full sm:w-72">
-                                <i class="fa-solid fa-magnifying-glass text-xs text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-                                <input type="text" id="master-search" oninput="debouncedFilterMaster()" placeholder="Cari produk, agen, barcode..." class="w-full pl-9 pr-8 py-2 theme-input border rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                                <button type="button" id="master-search-clear" onclick="clearMasterSearch()" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs" title="Bersihkan Pencarian"><i class="fa-solid fa-xmark"></i></button>
+                            <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                                <button type="button" onclick="openStockOpnameModal()" class="px-3 py-2 rounded-xl text-xs font-bold border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 flex items-center gap-1.5 transition" title="Audit & sesuaikan stok fisik gudang">
+                                    <i class="fa-solid fa-clipboard-check"></i> <span>Stok Opname</span>
+                                </button>
+                                <div class="relative flex-grow sm:w-72">
+                                    <i class="fa-solid fa-magnifying-glass text-xs text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                                    <input type="text" id="master-search" oninput="debouncedFilterMaster()" placeholder="Cari produk, agen, barcode..." class="w-full pl-9 pr-8 py-2 theme-input border rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                                    <button type="button" id="master-search-clear" onclick="clearMasterSearch()" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs" title="Bersihkan Pencarian"><i class="fa-solid fa-xmark"></i></button>
+                                </div>
                             </div>
                         </div>
                         <div class="overflow-x-auto sm:max-h-[400px]">
@@ -1596,6 +1602,39 @@
                                     <tr><th class="p-3 border border-inherit">ID Agen</th><th class="p-3 border border-inherit">Nama Agen</th><th class="p-3 border border-inherit text-center" data-i18n="th_action">Aksi</th></tr>
                                 </thead>
                                 <tbody id="agent-table-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- PEMBELIAN SUPPLIER (RESTOCK / PO) & HUTANG AGEN -->
+                    <div class="theme-card rounded-2xl border shadow-sm p-6 space-y-4" id="purchase-orders-card">
+                        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-inherit pb-3">
+                            <div>
+                                <h3 class="text-base font-bold flex items-center gap-2"><i class="fa-solid fa-cart-flatbed text-emerald-500"></i> Pembelian Supplier (Restock) &amp; Hutang Agen</h3>
+                                <p class="text-xs opacity-60">Catat stok masuk dari agen untuk menambah stok Master &amp; batch kedaluwarsa otomatis</p>
+                            </div>
+                            <div class="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/70 dark:bg-rose-950/30 text-xs">
+                                <span class="opacity-75 mr-1">Hutang Tempo Agen:</span>
+                                <strong id="po-total-debt" class="text-rose-600 dark:text-rose-400 font-mono">Rp 0</strong>
+                            </div>
+                        </div>
+
+                        <form id="po-form" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs items-end" novalidate>
+                            <div><label class="block font-bold opacity-70 mb-1">Tanggal Restock</label><input type="date" id="po-date" class="theme-input w-full border rounded-xl p-2 outline-none"></div>
+                            <div><label class="block font-bold opacity-70 mb-1">Supplier / Agen <span class="text-rose-500">*</span></label><select id="po-agent" required class="theme-input w-full border rounded-xl p-2 outline-none"><option value="" disabled selected>Pilih Agen</option></select></div>
+                            <div><label class="block font-bold opacity-70 mb-1">Produk Master <span class="text-rose-500">*</span></label><select id="po-product" onchange="onPurchaseProductChange()" required class="theme-input w-full border rounded-xl p-2 outline-none"><option value="" disabled selected>Pilih Produk</option></select></div>
+                            <div><label class="block font-bold opacity-70 mb-1">Qty Masuk (Pcs) <span class="text-rose-500">*</span></label><input type="number" min="1" id="po-qty" value="10" required class="theme-input w-full border rounded-xl p-2 outline-none font-mono"></div>
+                            <div><label class="block font-bold opacity-70 mb-1">Harga Beli / Pcs (Rp)</label><input type="text" inputmode="numeric" id="po-buy" placeholder="Otomatis / isi manual" class="theme-input w-full border rounded-xl p-2 outline-none font-mono"></div>
+                            <div><label class="block font-bold opacity-70 mb-1">Status Pembayaran</label><select id="po-status" class="theme-input w-full border rounded-xl p-2 outline-none font-semibold"><option value="Lunas">Lunas (Tunai / Transfer)</option><option value="Tempo Supplier">Tempo Supplier (Hutang)</option></select></div>
+                            <div><label class="block font-bold opacity-70 mb-1">Tgl Exp Batch (Opsional)</label><input type="date" id="po-expiry" class="theme-input w-full border rounded-xl p-2 outline-none"></div>
+                            <div><label class="block font-bold opacity-70 mb-1">Jatuh Tempo &amp; Catatan</label><div class="flex gap-1.5"><input type="date" id="po-due-date" class="theme-input w-1/2 border rounded-xl p-2 outline-none" title="Jatuh Tempo Hutang"><input type="text" id="po-notes" placeholder="Catatan..." class="theme-input w-1/2 border rounded-xl p-2 outline-none"></div></div>
+                            <div class="sm:col-span-2 md:col-span-4 flex justify-end"><button type="submit" class="btn-magnetic bg-emerald-600 text-white !py-2 !px-4 text-xs flex items-center gap-1.5"><i class="fa-solid fa-plus"></i> Catat Restock &amp; Tambah Stok</button></div>
+                        </form>
+
+                        <div class="overflow-x-auto max-h-[300px]">
+                            <table class="w-full text-left border-collapse text-xs theme-table">
+                                <thead class="sticky top-0"><tr><th class="p-2.5 border border-inherit">No. PO / Tgl</th><th class="p-2.5 border border-inherit">Agen</th><th class="p-2.5 border border-inherit">Barang</th><th class="p-2.5 border border-inherit text-center">Qty</th><th class="p-2.5 border border-inherit">Total Beli</th><th class="p-2.5 border border-inherit">Status</th><th class="p-2.5 border border-inherit text-center">Aksi</th></tr></thead>
+                                <tbody id="po-table-body"></tbody>
                             </table>
                         </div>
                     </div>
@@ -1977,14 +2016,25 @@
         </div>
     </div>
 
-    <!-- MODAL RIWAYAT HARGA MASTER -->
+    <!-- MODAL RIWAYAT HARGA, KARTU STOK & BATCH MASTER -->
     <div id="history-master-modal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center z-[99999] p-4">
-        <div class="theme-card rounded-2xl p-6 max-w-2xl w-full shadow-xl space-y-4 border">
+        <div class="theme-card rounded-2xl p-6 max-w-3xl w-full shadow-xl space-y-4 border">
             <div class="flex justify-between items-center border-b pb-3">
-                <h3 class="text-base font-bold flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-indigo-500"></i> Riwayat Perubahan Harga: <span id="history-product-title" class="text-indigo-600"></span></h3>
+                <h3 class="text-base font-bold flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-indigo-500"></i> Riwayat &amp; Kartu Stok: <span id="history-product-title" class="text-indigo-600"></span></h3>
                 <button onclick="closeHistoryModal()" aria-label="Tutup riwayat" title="Tutup (Esc)" class="text-slate-400 hover:text-slate-600 font-bold">&times;</button>
             </div>
-            <div class="overflow-x-auto max-h-[350px]">
+            <div class="flex items-center gap-2 flex-wrap">
+                <button type="button" id="hist-tab-stock" onclick="switchHistoryModalTab('stock')" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow-sm">Kartu Stok (Mutasi)</button>
+                <button type="button" id="hist-tab-price" onclick="switchHistoryModalTab('price')" class="px-3 py-1.5 rounded-lg text-xs font-semibold theme-input border opacity-80">Riwayat Harga</button>
+                <button type="button" id="hist-tab-batches" onclick="switchHistoryModalTab('batches')" class="px-3 py-1.5 rounded-lg text-xs font-semibold theme-input border opacity-80">Batch FEFO</button>
+            </div>
+            <div id="hist-pane-stock" class="overflow-x-auto max-h-[340px]">
+                <table class="w-full text-left border-collapse text-xs theme-table">
+                    <thead class="sticky top-0"><tr><th class="p-2 border border-inherit">Tanggal</th><th class="p-2 border border-inherit">Tipe</th><th class="p-2 border border-inherit text-center">Mutasi</th><th class="p-2 border border-inherit text-center">Stok Akhir</th><th class="p-2 border border-inherit">Ref &amp; Catatan</th></tr></thead>
+                    <tbody id="history-stock-body"></tbody>
+                </table>
+            </div>
+            <div id="hist-pane-price" class="overflow-x-auto max-h-[340px] hidden">
                 <table class="w-full text-left border-collapse text-xs theme-table">
                     <thead class="sticky top-0">
                         <tr>
@@ -1995,6 +2045,12 @@
                         </tr>
                     </thead>
                     <tbody id="history-table-body"></tbody>
+                </table>
+            </div>
+            <div id="hist-pane-batches" class="overflow-x-auto max-h-[340px] hidden">
+                <table class="w-full text-left border-collapse text-xs theme-table">
+                    <thead class="sticky top-0"><tr><th class="p-2 border border-inherit">Kode Batch</th><th class="p-2 border border-inherit">Tgl Exp</th><th class="p-2 border border-inherit text-center">Qty Awal</th><th class="p-2 border border-inherit text-center">Sisa Qty</th></tr></thead>
+                    <tbody id="history-batches-body"></tbody>
                 </table>
             </div>
             <div class="flex justify-end pt-2">
@@ -3892,6 +3948,111 @@
             });
         }
     </script>
+
+    <!-- MODAL STOK OPNAME GUDANG -->
+    <div id="stock-opname-modal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center z-[99999] p-4">
+        <div class="theme-card rounded-2xl p-6 max-w-3xl w-full shadow-2xl space-y-4 border max-h-[90vh] flex flex-col">
+            <div class="flex justify-between items-center border-b border-inherit pb-3">
+                <div>
+                    <h3 class="text-base font-bold flex items-center gap-2"><i class="fa-solid fa-clipboard-check text-indigo-500"></i> Stok Opname Fisik Gudang</h3>
+                    <p class="text-[11px] opacity-70">Sesuaikan stok sistem dengan hasil hitung fisik rak gudang</p>
+                </div>
+                <button type="button" onclick="closeStockOpnameModal()" class="text-slate-400 hover:text-slate-600 font-bold">&times;</button>
+            </div>
+            <div class="overflow-y-auto flex-1">
+                <table class="w-full text-left border-collapse text-xs theme-table">
+                    <thead class="sticky top-0"><tr><th class="p-2 border border-inherit">Produk</th><th class="p-2 border border-inherit text-center">Sistem</th><th class="p-2 border border-inherit text-center">Fisik</th><th class="p-2 border border-inherit text-center">Selisih</th><th class="p-2 border border-inherit">Catatan</th></tr></thead>
+                    <tbody id="opname-table-body"></tbody>
+                </table>
+            </div>
+            <div class="flex justify-end gap-2 pt-2 border-t border-inherit">
+                <button type="button" onclick="closeStockOpnameModal()" class="px-4 py-2 text-xs theme-input border rounded-xl font-semibold">Batal</button>
+                <button type="button" onclick="saveStockOpname()" class="btn-magnetic bg-indigo-600 text-white !py-2 !px-4 text-xs">Simpan Hasil Opname</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL CICILAN / PEMBAYARAN PARSIAL INVOICE -->
+    <div id="modal-invoice-payment" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center z-[99999] p-4">
+        <div class="theme-card rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4 border">
+            <div class="flex justify-between items-center border-b border-inherit pb-3">
+                <h3 class="text-base font-bold flex items-center gap-2"><i class="fa-solid fa-coins text-amber-500"></i> Cicilan / Pembayaran Invoice</h3>
+                <button type="button" onclick="closeInvoicePaymentModal()" class="text-slate-400 hover:text-slate-600 font-bold">&times;</button>
+            </div>
+            <form onsubmit="saveInvoicePayment(event)" class="space-y-3 text-xs">
+                <input type="hidden" id="pay-inv-id">
+                <div class="p-3 rounded-xl border border-inherit bg-slate-50/70 dark:bg-slate-900/40 grid grid-cols-2 gap-2">
+                    <div><span class="opacity-60 block text-[10px]">No. Nota</span><strong id="pay-inv-number" class="font-mono text-indigo-500">-</strong></div>
+                    <div><span class="opacity-60 block text-[10px]">Pelanggan</span><strong id="pay-inv-cust">-</strong></div>
+                    <div><span class="opacity-60 block text-[10px]">Total Tagihan</span><strong id="pay-inv-total">-</strong></div>
+                    <div><span class="opacity-60 block text-[10px]">Terbayar • Sisa</span><span id="pay-inv-paid" class="text-emerald-600 font-bold">-</span> • <strong id="pay-inv-remaining" class="text-rose-600">-</strong></div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div><label class="block font-bold mb-1">Nominal Bayar (Rp)</label><input type="text" inputmode="numeric" id="pay-inv-amount" required class="theme-input w-full border rounded-xl p-2 font-mono font-bold outline-none"></div>
+                    <div><label class="block font-bold mb-1">Tanggal</label><input type="date" id="pay-inv-date" required class="theme-input w-full border rounded-xl p-2 outline-none"></div>
+                    <div><label class="block font-bold mb-1">Metode</label><select id="pay-inv-method" class="theme-input w-full border rounded-xl p-2 outline-none"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option><option value="QRIS">QRIS</option></select></div>
+                </div>
+                <div><label class="block font-bold mb-1">Catatan</label><input type="text" id="pay-inv-notes" placeholder="Misal: DP Termin 1" class="theme-input w-full border rounded-xl p-2 outline-none"></div>
+                <div class="overflow-x-auto max-h-32 border border-inherit rounded-xl">
+                    <table class="w-full text-left border-collapse text-[11px] theme-table">
+                        <thead><tr><th class="p-2 border border-inherit">Tgl</th><th class="p-2 border border-inherit">Nominal</th><th class="p-2 border border-inherit">Metode</th><th class="p-2 border border-inherit">Catatan</th></tr></thead>
+                        <tbody id="pay-inv-history-body"></tbody>
+                    </table>
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeInvoicePaymentModal()" class="px-4 py-2 text-xs theme-input border rounded-xl font-semibold">Batal</button>
+                    <button type="submit" class="btn-magnetic bg-emerald-600 text-white !py-2 !px-4 text-xs">Simpan Pembayaran</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL PENCARIAN ARSIP SERVER-SIDE -->
+    <div id="modal-server-archive" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center z-[99999] p-4">
+        <div class="theme-card rounded-2xl p-6 max-w-4xl w-full shadow-2xl space-y-4 border max-h-[90vh] flex flex-col">
+            <div class="flex justify-between items-center border-b border-inherit pb-3">
+                <h3 class="text-base font-bold flex items-center gap-2"><i class="fa-solid fa-cloud text-indigo-500"></i> Pencarian Arsip Transaksi (Server Pagination)</h3>
+                <button type="button" onclick="closeServerArchiveSearchModal()" class="text-slate-400 hover:text-slate-600 font-bold">&times;</button>
+            </div>
+            <div class="flex flex-wrap gap-2 text-xs">
+                <input type="text" id="server-archive-query" placeholder="Cari pelanggan atau barang di seluruh database..." class="flex-grow theme-input border rounded-xl px-3 py-2 outline-none">
+                <input type="text" id="server-archive-month" value="all" placeholder="all atau Nov 2026" class="w-36 theme-input border rounded-xl px-3 py-2 outline-none">
+                <button type="button" onclick="runServerArchiveSearch(1)" class="btn-magnetic bg-indigo-600 text-white !py-2 !px-4 text-xs">Cari Server</button>
+            </div>
+            <div class="overflow-y-auto flex-1">
+                <table class="w-full text-left border-collapse text-xs theme-table">
+                    <thead class="sticky top-0"><tr><th class="p-2 border border-inherit">Tgl</th><th class="p-2 border border-inherit">Pelanggan</th><th class="p-2 border border-inherit">Barang</th><th class="p-2 border border-inherit text-right">Total Jual</th><th class="p-2 border border-inherit text-center">Status</th><th class="p-2 border border-inherit text-right">Laba</th></tr></thead>
+                    <tbody id="server-archive-body"></tbody>
+                </table>
+            </div>
+            <div class="flex justify-between items-center text-xs pt-2 border-t border-inherit">
+                <span id="server-archive-info" class="opacity-70">-</span>
+                <div class="flex gap-1.5">
+                    <button type="button" onclick="runServerArchiveSearch(_serverArchivePage - 1)" class="px-3 py-1.5 theme-input border rounded-lg font-semibold">Prev</button>
+                    <button type="button" onclick="runServerArchiveSearch(_serverArchivePage + 1)" class="px-3 py-1.5 theme-input border rounded-lg font-semibold">Next</button>
+                    <button type="button" onclick="closeServerArchiveSearchModal()" class="px-3 py-1.5 theme-input border rounded-lg font-semibold">Tutup</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL RESET SANDI ADMIN -->
+    <div id="modal-admin-reset-password" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center z-[99999] p-4">
+        <div class="theme-card rounded-2xl p-6 max-w-sm w-full shadow-2xl space-y-4 border">
+            <div class="flex justify-between items-center border-b border-inherit pb-3">
+                <h3 class="text-base font-bold flex items-center gap-2"><i class="fa-solid fa-key text-amber-500"></i> Reset Sandi: <span id="admin-reset-username" class="text-indigo-500"></span></h3>
+                <button type="button" onclick="closeAdminResetPasswordModal()" class="text-slate-400 hover:text-slate-600 font-bold">&times;</button>
+            </div>
+            <form onsubmit="submitAdminResetPassword(event)" class="space-y-3 text-xs">
+                <input type="hidden" id="admin-reset-uid">
+                <div><label class="block font-bold mb-1">Password Baru (Minimal 6 karakter)</label><input type="password" id="admin-reset-newpass" required minlength="6" class="theme-input w-full border rounded-xl p-2.5 outline-none"></div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeAdminResetPasswordModal()" class="px-4 py-2 text-xs theme-input border rounded-xl font-semibold">Batal</button>
+                    <button type="submit" class="btn-magnetic bg-amber-600 text-white !py-2 !px-4 text-xs">Reset Sandi</button>
+                </div>
+            </form>
+        </div>
+    </div>
 
     <!-- OFFSCREEN PDF REPORT RENDER CONTAINER -->
     <div id="report-pdf-render-area" style="position: fixed; left: -9999px; top: 0; width: 794px; background: #ffffff; color: #0f172a; padding: 36px; font-family: 'Poppins', sans-serif;"></div>

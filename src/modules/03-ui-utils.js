@@ -155,6 +155,10 @@ function applyStateBundle(data) {
     if (data.returnData) returnData = data.returnData;
     if (data.jastipData && typeof jastipData !== 'undefined') jastipData = data.jastipData;
     if (Array.isArray(data.auditLogData)) auditLogData = data.auditLogData;
+    if (Array.isArray(data.stockMovementsData)) stockMovementsData = data.stockMovementsData;
+    if (Array.isArray(data.purchaseOrderData)) purchaseOrderData = data.purchaseOrderData;
+    if (Array.isArray(data.invoicePaymentsData)) invoicePaymentsData = data.invoicePaymentsData;
+    if (Array.isArray(data.masterBatchesData)) masterBatchesData = data.masterBatchesData;
 }
 
 function refreshAllViews() {
@@ -162,6 +166,7 @@ function refreshAllViews() {
     if (typeof renderMaster === 'function') renderMaster();
     if (typeof renderCustomer === 'function') renderCustomer();
     if (typeof renderAgents === 'function') renderAgents();
+    if (typeof renderPurchaseOrders === 'function') renderPurchaseOrders();
     if (typeof renderRepackWarehouse === 'function') renderRepackWarehouse();
     if (typeof renderInvoicesTable === 'function') renderInvoicesTable();
     if (typeof renderReturns === 'function') renderReturns();
@@ -680,19 +685,18 @@ function getEffectiveTrxProfit(t) {
     const isNegative = (Number(t.qty) < 0) || Boolean(t.isReturn);
     const extraCost = Math.abs(Number(t.extraCost) || 0);
 
-    // 1. Jika profit per item teridentifikasi
+    // 1. Utamakan invarian akuntansi (Total Jual - Total Modal Efektif yang sudah mencakup extraCost)
+    const effModal = getEffectiveTrxModal(t);
+    const totalSell = Number(t.totalSell) || ((Number(t.sell || t.sell_price || 0)) * (Number(t.qty) || 1));
+    if (effModal !== 0 && totalSell !== 0) {
+        return totalSell - effModal;
+    }
+
+    // 2. Fallback dari unitProfit bila modal belum tercatat & tak ada di katalog
     const unitProfit = getEffectiveTrxUnitProfit(t);
     if (unitProfit !== 0) {
         const raw = (unitProfit * qty) - extraCost;
         return isNegative ? -Math.abs(raw) : raw;
-    }
-
-    // 2. Hitung dari effective modal dan totalSell
-    const effModal = getEffectiveTrxModal(t);
-    const totalSell = Number(t.totalSell) || ((Number(t.sell || t.sell_price || 0)) * (Number(t.qty) || 1));
-    if (effModal !== 0 && totalSell !== 0) {
-        const diff = totalSell - effModal;
-        return diff;
     }
 
     // 3. Khusus jasa murni / fee ongkir tanpa modal fisik (source: Jasa / nama mengandung Jasa)

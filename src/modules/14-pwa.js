@@ -30,21 +30,7 @@ function isAppInstalled() {
 }
 
 function showPwaInstallElements() {
-    // Sembunyikan floating banner & tombol navbar agar tidak mengganggu tampilan website
-    const banner = document.getElementById('pwa-install-banner');
-    if (banner) {
-        banner.classList.add('hidden');
-        banner.style.display = 'none';
-    }
-
-    const btn = document.getElementById('btn-install-pwa');
-    if (btn) {
-        btn.classList.add('hidden');
-    }
-    const navItem = document.getElementById('nav-item-install-pwa');
-    if (navItem) {
-        navItem.style.display = 'none';
-    }
+    hidePwaInstallElements();
     updateSettingsInstallButton();
 }
 
@@ -67,6 +53,7 @@ function hidePwaInstallElements() {
     const banner = document.getElementById('pwa-install-banner');
     if (banner) {
         banner.classList.add('hidden');
+        banner.style.display = 'none';
     }
     const navItem = document.getElementById('nav-item-install-pwa');
     if (navItem) {

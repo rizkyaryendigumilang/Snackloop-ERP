@@ -407,7 +407,11 @@ function _executeSaveCache(forceSync = false) {
         priceHistoryData: isSuperAdmin ? priceHistoryData : [], 
         returnData, 
         userData: isSuperAdmin ? userData : (currentUser ? [{ username: currentUser, role: currentRole }] : []), 
-        jastipData: jData 
+        jastipData: jData,
+        stockMovementsData: typeof stockMovementsData !== 'undefined' ? stockMovementsData : [],
+        purchaseOrderData: typeof purchaseOrderData !== 'undefined' ? purchaseOrderData : [],
+        invoicePaymentsData: typeof invoicePaymentsData !== 'undefined' ? invoicePaymentsData : [],
+        masterBatchesData: typeof masterBatchesData !== 'undefined' ? masterBatchesData : []
     };
 
     // 1. Asinkron ke IndexedDB (Kapasitas Besar & Non-Blocking)
@@ -524,6 +528,10 @@ async function loadCacheFromLocal() {
         invoiceData = data.invoiceData || [];
         priceHistoryData = isSuperAdmin ? (data.priceHistoryData || []) : [];
         returnData = data.returnData || [];
+        if (Array.isArray(data.stockMovementsData) && typeof stockMovementsData !== 'undefined') stockMovementsData = data.stockMovementsData;
+        if (Array.isArray(data.purchaseOrderData) && typeof purchaseOrderData !== 'undefined') purchaseOrderData = data.purchaseOrderData;
+        if (Array.isArray(data.invoicePaymentsData) && typeof invoicePaymentsData !== 'undefined') invoicePaymentsData = data.invoicePaymentsData;
+        if (Array.isArray(data.masterBatchesData) && typeof masterBatchesData !== 'undefined') masterBatchesData = data.masterBatchesData;
         userData = isSuperAdmin ? (data.userData && data.userData.length > 0 ? data.userData : [
             { id: 1, username: 'admin', role: 'super_admin' }
         ]) : (currentUser ? [{ username: currentUser, role: currentRole }] : []);
@@ -726,6 +734,34 @@ async function syncInvoicePayloadToCloud(inv) {
     }
 }
 
+async function syncMasterStockDeltaCloud(id, deltaQty, fallbackStockQty) {
+    if (!id || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    const delta = Number(deltaQty);
+    if (Number.isFinite(delta) && delta !== 0 && typeof supabaseClient.rpc === 'function') {
+        try {
+            const { data: res, error } = await supabaseClient.rpc('adjust_master_stock', { p_master_id: Number(id), p_delta: Math.trunc(delta) });
+            if (!error && res && res.success) return res;
+        } catch (e) {}
+    }
+    if (fallbackStockQty !== undefined && fallbackStockQty !== null) {
+        return supabaseClient.from('master').update({ stock_qty: fallbackStockQty }).eq('id', id);
+    }
+}
+
+async function syncRepackStockDeltaCloud(id, deltaQty, fallbackRemainingQty) {
+    if (!id || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    const delta = Number(deltaQty);
+    if (Number.isFinite(delta) && delta !== 0 && typeof supabaseClient.rpc === 'function') {
+        try {
+            const { data: res, error } = await supabaseClient.rpc('adjust_repack_stock', { p_repack_id: String(id), p_delta: Math.trunc(delta) });
+            if (!error && res && res.success) return res;
+        } catch (e) {}
+    }
+    if (fallbackRemainingQty !== undefined && fallbackRemainingQty !== null) {
+        return supabaseClient.from('repack').update({ remaining_qty: fallbackRemainingQty }).eq('id', id);
+    }
+}
+
 async function syncDailyInvoiceCloud(invSync) {
     if (!invSync || !invSync.inv || typeof supabaseClient === 'undefined' || !supabaseClient) return;
     const invObj = invSync.inv;
@@ -757,6 +793,13 @@ const OUTBOX_SIMPLE_ROUTES = {
     INSERT_RETURN: { table: 'returns', op: 'insert', unwrapData: true },
     UPDATE_RETURN: { table: 'returns', op: 'update', unwrapData: true },
     DELETE_RETURN: { table: 'returns', op: 'delete', unwrapData: true },
+    INSERT_STOCK_MOVEMENT: { table: 'stock_movements', op: 'insert', unwrapData: true, softFail: true },
+    INSERT_PURCHASE_ORDER: { table: 'purchase_orders', op: 'insert', unwrapData: true, softFail: true },
+    UPDATE_PURCHASE_ORDER: { table: 'purchase_orders', op: 'update', unwrapData: true, softFail: true },
+    DELETE_PURCHASE_ORDER: { table: 'purchase_orders', op: 'delete', softFail: true },
+    INSERT_INVOICE_PAYMENT: { table: 'invoice_payments', op: 'insert', unwrapData: true, softFail: true },
+    INSERT_MASTER_BATCH: { table: 'master_batches', op: 'insert', unwrapData: true, softFail: true },
+    UPDATE_MASTER_BATCH: { table: 'master_batches', op: 'update', unwrapData: true, softFail: true },
     INSERT_AUDIT_LOG: { table: 'audit_logs', op: 'insert', unwrapData: true, softFail: true }
 };
 
@@ -771,7 +814,11 @@ async function syncSingleOutboxItem(item) {
             else if (route.op === 'insert') res = await supabaseClient.from(route.table).insert([data]);
             else if (route.op === 'upsert') res = await supabaseClient.from(route.table).upsert([data]);
             else if (route.op === 'update') res = await supabaseClient.from(route.table).update(data).eq('id', data.id);
-            else if (route.op === 'delete') res = await supabaseClient.from(route.table).delete().eq('id', data.id || item.payload.id);
+            else if (route.op === 'delete') {
+                const delId = data.id || item.payload.id;
+                if (typeof delId === 'string' && /^(inv_|trx_|exp_)/.test(delId)) return;
+                res = await supabaseClient.from(route.table).delete().eq('id', delId);
+            }
             if (res && res.error && !route.softFail) throw res.error;
         } catch (err) {
             if (!route.softFail) throw err;
@@ -797,7 +844,7 @@ async function syncSingleOutboxItem(item) {
                 if (!rpcErr && rpcRes && rpcRes.success) {
                     rpcSuccess = true;
                     if (masterUp && masterUp.id) {
-                        await supabaseClient.from('master').update({ stock_qty: masterUp.newStockQty }).eq('id', masterUp.id);
+                        await syncMasterStockDeltaCloud(masterUp.id, masterUp.deltaQty, masterUp.newStockQty);
                     }
                     const newTrxId = rpcRes.trx_id || rpcRes.new_trx_id;
                     if (newTrxId) {
@@ -814,14 +861,10 @@ async function syncSingleOutboxItem(item) {
         if (!rpcSuccess) {
             // Fallback REST path jika RPC belum aktif di Supabase
             if (repackUp) {
-                await supabaseClient.from('repack')
-                    .update({ remaining_qty: repackUp.newRemainingQty })
-                    .eq('id', repackUp.batchId);
+                await syncRepackStockDeltaCloud(repackUp.batchId, -(Number(repackUp.deductQty) || 0), repackUp.newRemainingQty);
             }
             if (masterUp && masterUp.id) {
-                await supabaseClient.from('master')
-                    .update({ stock_qty: masterUp.newStockQty })
-                    .eq('id', masterUp.id);
+                await syncMasterStockDeltaCloud(masterUp.id, masterUp.deltaQty, masterUp.newStockQty);
             }
             if (trxRow) {
                 const { data: insertedTrx, error: trxErr } = await supabaseClient.from('transactions').insert([trxRow]).select();
@@ -835,6 +878,10 @@ async function syncSingleOutboxItem(item) {
             }
         }
     } else if (item.type === 'INSERT_BULK_TRANSACTIONS') {
+        const masterUps = item.payload && Array.isArray(item.payload.masterUpdates) ? item.payload.masterUpdates : [];
+        if (masterUps.length > 0) {
+            await Promise.all(masterUps.map(u => syncMasterStockDeltaCloud(u.id, u.deltaQty, u.newStockQty)));
+        }
         const rows = item.payload && Array.isArray(item.payload.transactions) ? item.payload.transactions : [];
         if (rows.length > 0) {
             const { data: insertedTrx, error: trxErr } = await supabaseClient.from('transactions').insert(rows).select();
@@ -873,9 +920,7 @@ async function syncSingleOutboxItem(item) {
             }
         }
         if (item.payload.masterRestore && item.payload.masterRestore.id) {
-            await supabaseClient.from('master')
-                .update({ stock_qty: item.payload.masterRestore.stock_qty })
-                .eq('id', item.payload.masterRestore.id);
+            await syncMasterStockDeltaCloud(item.payload.masterRestore.id, item.payload.masterRestore.deltaQty, item.payload.masterRestore.stock_qty);
         }
         if (item.payload.id && !String(item.payload.id).startsWith('trx_')) {
             const { error } = await supabaseClient.from('transactions').delete().eq('id', item.payload.id);
@@ -900,14 +945,19 @@ async function syncSingleOutboxItem(item) {
         }
         await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'UPDATE_TRANSACTION') {
-        if (item.payload && item.payload.id && !String(item.payload.id).startsWith('trx_')) {
-            const { id: trxId, invSync, ...updateData } = item.payload;
-            const { error } = await supabaseClient.from('transactions')
-                .update(updateData)
-                .eq('id', trxId);
-            if (error) throw error;
+        if (item.payload && item.payload.id) {
+            const { id: trxId, invSync, invSyncNew, repackStockPatch, masterStockPatch, ...updateData } = item.payload;
+            if (!String(trxId).startsWith('trx_')) {
+                const { error } = await supabaseClient.from('transactions')
+                    .update(updateData)
+                    .eq('id', trxId);
+                if (error) throw error;
+            }
+            if (repackStockPatch) await syncRepackStockDeltaCloud(repackStockPatch.id, repackStockPatch.deltaQty, repackStockPatch.remaining_qty);
+            if (masterStockPatch) await syncMasterStockDeltaCloud(masterStockPatch.id, masterStockPatch.deltaQty, masterStockPatch.stock_qty);
+            await syncDailyInvoiceCloud(invSync);
+            if (invSyncNew) await syncDailyInvoiceCloud(invSyncNew);
         }
-        await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'DELETE_MONTH_SHEET') {
         if (item.payload && item.payload.month_key) {
             const { error } = await supabaseClient.from('transactions').delete().eq('month_key', item.payload.month_key);
@@ -925,6 +975,24 @@ async function syncSingleOutboxItem(item) {
         if (error) throw error;
         if (item.payload.history) {
             await supabaseClient.from('price_history').insert([item.payload.history]);
+        }
+    } else if (item.type === 'UPDATE_INVOICE_PAYMENT') {
+        const { invId, invoiceNumber, status, paidAmount, paymentRecord, customerName, date } = item.payload || {};
+        if (paymentRecord) {
+            try { await supabaseClient.from('invoice_payments').insert([paymentRecord]); } catch (e) {}
+        }
+        const matchCol = (invId && !String(invId).startsWith('inv_')) ? 'id' : 'invoice_number';
+        const matchVal = matchCol === 'id' ? invId : invoiceNumber;
+        if (matchVal) {
+            const { error } = await supabaseClient.from('invoices').update({ status, paid_amount: paidAmount }).eq(matchCol, matchVal);
+            if (error) {
+                await supabaseClient.from('invoices').update({ status }).eq(matchCol, matchVal);
+            }
+        }
+        if (status === 'Lunas' && customerName) {
+            let trxQuery = supabaseClient.from('transactions').update({ status: 'Lunas' }).eq('customer', customerName);
+            if (date) trxQuery = trxQuery.eq('date', date);
+            await trxQuery;
         }
     } else if (item.type === 'UPDATE_INVOICE_PAID') {
         if (item.payload.invId && !String(item.payload.invId).startsWith('inv_')) {
@@ -986,17 +1054,38 @@ async function syncBatchedItems(type, batchItems) {
     }
 
     if (type === 'INSERT_TRANSACTION') {
-        // 1. Batch Repack Stock Updates (ambil remaining_qty paling mutakhir per batchId)
+        // 1. Batch Repack & Master Stock Updates (akumulasi delta atomik per ID)
         const repackMap = new Map();
+        const masterMap = new Map();
         batchItems.forEach(it => {
             if (it.payload && it.payload.repackUpdate) {
-                repackMap.set(it.payload.repackUpdate.batchId, it.payload.repackUpdate.newRemainingQty);
+                const ru = it.payload.repackUpdate;
+                const prev = repackMap.get(ru.batchId) || { qty: ru.newRemainingQty, delta: 0 };
+                repackMap.set(ru.batchId, {
+                    qty: ru.newRemainingQty,
+                    delta: prev.delta - (Number(ru.deductQty) || 0)
+                });
+            }
+            if (it.payload && it.payload.masterUpdate && it.payload.masterUpdate.id) {
+                const mu = it.payload.masterUpdate;
+                const prev = masterMap.get(mu.id) || { qty: mu.newStockQty, delta: 0 };
+                masterMap.set(mu.id, {
+                    qty: mu.newStockQty,
+                    delta: prev.delta + (Number(mu.deltaQty) || 0)
+                });
             }
         });
         if (repackMap.size > 0) {
             await Promise.all(
-                Array.from(repackMap.entries()).map(([batchId, qty]) =>
-                    supabaseClient.from('repack').update({ remaining_qty: qty }).eq('id', batchId)
+                Array.from(repackMap.entries()).map(([batchId, info]) =>
+                    syncRepackStockDeltaCloud(batchId, info.delta, info.qty)
+                )
+            );
+        }
+        if (masterMap.size > 0) {
+            await Promise.all(
+                Array.from(masterMap.entries()).map(([mId, info]) =>
+                    syncMasterStockDeltaCloud(mId, info.delta, info.qty)
                 )
             );
         }
@@ -1016,7 +1105,7 @@ async function syncBatchedItems(type, batchItems) {
         for (const inv of invPayloads) {
             await syncInvoicePayloadToCloud(inv);
         }
-    } else if (OUTBOX_SIMPLE_ROUTES[type] && OUTBOX_SIMPLE_ROUTES[type].op !== 'update') {
+    } else if (OUTBOX_SIMPLE_ROUTES[type] && OUTBOX_SIMPLE_ROUTES[type].op !== 'update' && OUTBOX_SIMPLE_ROUTES[type].table !== 'expenses' && OUTBOX_SIMPLE_ROUTES[type].table !== 'jastip_orders') {
         const route = OUTBOX_SIMPLE_ROUTES[type];
         if (route.op === 'insert' || route.op === 'upsert') {
             const rows = batchItems.map(it => (route.unwrapData && it.payload && it.payload.data) ? it.payload.data : it.payload).filter(Boolean);
@@ -1025,23 +1114,39 @@ async function syncBatchedItems(type, batchItems) {
                 : await supabaseClient.from(route.table).insert(rows);
             if (error && !route.softFail) throw error;
         } else if (route.op === 'delete') {
-            const ids = batchItems.map(it => it.payload.id || (it.payload.data && it.payload.data.id)).filter(Boolean);
-            const { error } = await supabaseClient.from(route.table).delete().in('id', ids);
-            if (error && !route.softFail) throw error;
+            const ids = batchItems.map(it => it.payload.id || (it.payload.data && it.payload.data.id)).filter(id => id && !(typeof id === 'string' && /^(inv_|trx_|exp_)/.test(id)));
+            if (ids.length > 0) {
+                const { error } = await supabaseClient.from(route.table).delete().in('id', ids);
+                if (error && !route.softFail) throw error;
+            }
         }
     } else if (type === 'DELETE_TRANSACTION') {
-        // Kembalikan stok repack jika ada
-        batchItems.forEach(it => {
+        // Kembalikan stok repack & master jika ada
+        const masterRestoreMap = new Map();
+        for (const it of batchItems) {
             if (it.payload && it.payload.source === 'Repack' && it.payload.batch) {
                 const rItem = repackData.find(r => r.id === it.payload.batch);
                 if (rItem) {
-                    supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', it.payload.batch).catch(() => {});
+                    await supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', it.payload.batch).catch(() => {});
                 }
             }
-        });
-        const ids = batchItems.map(it => it.payload.id).filter(Boolean);
-        const { error } = await supabaseClient.from('transactions').delete().in('id', ids);
-        if (error) throw error;
+            if (it.payload && it.payload.masterRestore && it.payload.masterRestore.id) {
+                masterRestoreMap.set(it.payload.masterRestore.id, it.payload.masterRestore.stock_qty);
+            }
+        }
+        if (masterRestoreMap.size > 0) {
+            await Promise.all(Array.from(masterRestoreMap.entries()).map(([id, qty]) =>
+                supabaseClient.from('master').update({ stock_qty: qty }).eq('id', id)
+            ));
+        }
+        const ids = batchItems.map(it => it.payload.id).filter(id => id && !String(id).startsWith('trx_'));
+        if (ids.length > 0) {
+            const { error } = await supabaseClient.from('transactions').delete().in('id', ids);
+            if (error) throw error;
+        }
+        for (const it of batchItems) {
+            if (it.payload && it.payload.invSync) await syncDailyInvoiceCloud(it.payload.invSync);
+        }
     } else {
         // Tipe lain yang disparate / non-batchable (misal UPDATE_MASTER, UPDATE_INVOICE_PAID, UPDATE_RETURN)
         for (const it of batchItems) {
@@ -1560,6 +1665,15 @@ function scheduleRealtimeUIRefresh(options = {}) {
         if (options.returns && typeof renderReturnList === 'function') {
             renderReturnList();
         }
+        if (options.agents && typeof renderAgents === 'function') {
+            renderAgents();
+        }
+        if (options.agents && typeof renderPurchaseOrders === 'function') {
+            renderPurchaseOrders();
+        }
+        if (options.jastip && typeof renderJastip === 'function') {
+            renderJastip();
+        }
     }, 160);
 }
 
@@ -1598,6 +1712,22 @@ function initSupabaseRealtimeSync() {
             // 6. Retur Barang
             .on('postgres_changes', { event: '*', schema: 'public', table: 'returns' }, (payload) => {
                 _handleRealtimeReturns(payload);
+            })
+            // 7. Beban Operasional, Agen, Jastip, Purchase Order & Cicilan Invoice
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, (payload) => {
+                if (currentRole === 'super_admin' && typeof expenseData !== 'undefined') _handleRealtimeGenericList(expenseData, payload, { dashboard: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'agents' }, (payload) => {
+                if (typeof agentData !== 'undefined') _handleRealtimeGenericList(agentData, payload, { dropdowns: true, agents: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'jastip_orders' }, (payload) => {
+                if (typeof jastipData !== 'undefined') _handleRealtimeGenericList(jastipData, payload, { jastip: true, dashboard: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'purchase_orders' }, (payload) => {
+                if (typeof purchaseOrderData !== 'undefined') _handleRealtimeGenericList(purchaseOrderData, payload, { agents: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'invoice_payments' }, (payload) => {
+                if (typeof invoicePaymentsData !== 'undefined') _handleRealtimeGenericList(invoicePaymentsData, payload, { invoices: true, dashboard: true });
             })
             .subscribe((status) => {
                 if (status === 'SUBSCRIBED') {
@@ -1863,6 +1993,33 @@ function _handleRealtimeReturns(payload) {
         returnData = returnData.filter(item => String(item.id) !== String(payload.old.id));
         saveCacheToLocal();
         scheduleRealtimeUIRefresh({ returns: true });
+    }
+}
+
+function _handleRealtimeGenericList(listRef, payload, refreshOpts) {
+    if (!Array.isArray(listRef)) return;
+    if (payload.eventType === 'INSERT') {
+        const item = payload.new;
+        if (!listRef.some(x => String(x.id) === String(item.id))) {
+            listRef.unshift(item);
+            saveCacheToLocal();
+            scheduleRealtimeUIRefresh(refreshOpts);
+        }
+    } else if (payload.eventType === 'UPDATE') {
+        const item = payload.new;
+        const idx = listRef.findIndex(x => String(x.id) === String(item.id));
+        if (idx !== -1) {
+            listRef[idx] = { ...listRef[idx], ...item };
+            saveCacheToLocal();
+            scheduleRealtimeUIRefresh(refreshOpts);
+        }
+    } else if (payload.eventType === 'DELETE') {
+        const idx = listRef.findIndex(x => String(x.id) === String(payload.old.id));
+        if (idx !== -1) {
+            listRef.splice(idx, 1);
+            saveCacheToLocal();
+            scheduleRealtimeUIRefresh(refreshOpts);
+        }
     }
 }
 

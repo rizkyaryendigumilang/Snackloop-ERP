@@ -55,20 +55,11 @@ document.getElementById('login-form').addEventListener('submit', async function(
         console.warn("Supabase auth verification error:", err);
     }
 
-    // 2. Fallback offline: jika sedang offline, periksa cache pengguna lokal
-    if (!userInfo && userData && userData.length > 0) {
-        const localUser = userData.find(usr => usr.username && usr.username.toLowerCase() === u.toLowerCase());
-        if (localUser) {
-            const isMatchHashed = localUser.password === hashedInput;
-            const isMatchPlain = localUser.password === p;
-            if (isMatchHashed || isMatchPlain) {
-                userInfo = localUser;
-            }
-        }
-    }
-        
     if (!userInfo) {
-        showNotification("Gagal", "Username atau Password salah.", "error");
+        const msg = !navigator.onLine
+            ? "Sedang offline. Koneksi internet diperlukan untuk login baru."
+            : "Username atau Password salah.";
+        showNotification("Gagal", msg, "error");
         document.getElementById('login-password').value = '';
         return;
     }
@@ -279,12 +270,44 @@ async function handleResetPassword(e) {
     }
 
     try {
-        const { data, error } = await supabaseClient.auth.updateUser({
-            password: newPass
-        });
+        let updatedOk = false;
+        let authErrMsg = '';
+        if (supabaseClient?.auth && typeof supabaseClient.auth.getSession === 'function') {
+            try {
+                const { data: sessData } = await supabaseClient.auth.getSession();
+                if (sessData && sessData.session) {
+                    const { error } = await supabaseClient.auth.updateUser({ password: newPass });
+                    if (error) authErrMsg = error.message;
+                    else updatedOk = true;
+                }
+            } catch (authEx) {}
+        }
 
-        if (error) {
-            showNotification("Gagal Reset Password", error.message || "Gagal memperbarui kata sandi.", "error");
+        // Hybrid Custom Users Fallback: jika tidak memakai sesi Supabase Auth JWT
+        if (!updatedOk && currentUser) {
+            const hashedNew = await hashPassword(newPass);
+            let rpcUpdated = false;
+            try {
+                const { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('admin_reset_user_password', {
+                    p_admin_username: currentRole === 'super_admin' ? currentUser : 'admin',
+                    p_target_id: (userData.find(u => u.username === currentUser) || {}).id || 0,
+                    p_new_password_hash: hashedNew,
+                    p_new_raw_password: newPass
+                });
+                if (currentRole === 'super_admin' && !rpcErr && rpcRes && rpcRes.success) rpcUpdated = true;
+            } catch (e) {}
+
+            if (!rpcUpdated) {
+                const { error: directErr } = await supabaseClient.from('users').update({ password: hashedNew }).eq('username', currentUser);
+                if (directErr) authErrMsg = directErr.message;
+                else updatedOk = true;
+            } else {
+                updatedOk = true;
+            }
+        }
+
+        if (!updatedOk) {
+            showNotification("Gagal Reset Password", authErrMsg || "Sesi pemulihan tidak aktif. Minta Super Admin mereset sandi melalui tab Pengguna.", "error");
             return;
         }
 
@@ -443,7 +466,7 @@ async function loadDataFromCloud() {
                 .then(r => (!r.error ? r : supabaseClient.from('repack').select('id, date, name, sell_target, initial_qty, remaining_qty').order('id', { ascending: false }))))
             .catch(() => supabaseClient.from('repack').select('*'));
 
-        const [resAgent, resMaster, resCust, resRepack, resTrx, resExp, resUsers, resInv, resHistory, resReturns, resJastip] = await Promise.all([
+        const [resAgent, resMaster, resCust, resRepack, resTrx, resExp, resUsers, resInv, resHistory, resReturns, resJastip, resMovements, resPOs, resInvPayments, resMasterBatches] = await Promise.all([
             supabaseClient.from('agents').select('*').order('name', { ascending: true }),
             masterQuery,
             supabaseClient.from('customers').select('*').order('name', { ascending: true }),
@@ -454,7 +477,11 @@ async function loadDataFromCloud() {
             supabaseClient.from('invoices').select('*').order('date', { ascending: false }),
             isSuperAdmin ? supabaseClient.from('price_history').select('*').order('id', { ascending: false }).catch(() => supabaseClient.from('price_history').select('*')) : Promise.resolve({ data: [] }),
             supabaseClient.from('returns').select('*').order('date', { ascending: false }).catch(() => ({ data: null })),
-            supabaseClient.from('jastip_orders').select('*').order('created_at', { ascending: false }).catch(() => ({ data: null }))
+            supabaseClient.from('jastip_orders').select('*').order('created_at', { ascending: false }).catch(() => ({ data: null })),
+            supabaseClient.from('stock_movements').select('*').order('id', { ascending: false }).limit(500).catch(() => ({ data: null })),
+            supabaseClient.from('purchase_orders').select('*').order('date', { ascending: false }).catch(() => ({ data: null })),
+            supabaseClient.from('invoice_payments').select('*').order('id', { ascending: false }).catch(() => ({ data: null })),
+            supabaseClient.from('master_batches').select('*').order('expiry_date', { ascending: true }).catch(() => ({ data: null }))
         ]);
 
         // Fault-tolerant data assignment:
@@ -520,6 +547,18 @@ async function loadDataFromCloud() {
         }
         if (resInv && !resInv.error && Array.isArray(resInv.data)) {
             invoiceData = resInv.data;
+        }
+        if (resMovements && !resMovements.error && Array.isArray(resMovements.data)) {
+            stockMovementsData = resMovements.data;
+        }
+        if (resPOs && !resPOs.error && Array.isArray(resPOs.data)) {
+            purchaseOrderData = resPOs.data;
+        }
+        if (resInvPayments && !resInvPayments.error && Array.isArray(resInvPayments.data)) {
+            invoicePaymentsData = resInvPayments.data;
+        }
+        if (resMasterBatches && !resMasterBatches.error && Array.isArray(resMasterBatches.data)) {
+            masterBatchesData = resMasterBatches.data;
         }
         if (isSuperAdmin && resHistory && !resHistory.error && Array.isArray(resHistory.data)) {
             priceHistoryData = resHistory.data;
@@ -663,7 +702,8 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
             p_month_key: monthKey && monthKey !== 'all' ? monthKey : null,
             p_page: safePage,
             p_page_size: safePageSize,
-            p_search: search ? search.trim() : null
+            p_search: search ? search.trim() : null,
+            p_role: currentRole || 'view'
         });
 
         if (!rpcErr && rpcRes && rpcRes.success) {

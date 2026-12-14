@@ -274,8 +274,112 @@ END;
 $$;
 
 -- -------------------------------------------------------------------------
--- 4. IZIN EKSEKUSI RPC OLEH KLIEN SUPABASE (ANON & AUTHENTICATED)
+-- 4. PROSEDUR GANTI PASSWORD PENGGUNA & RESET PASSWORD OLEH SUPER ADMIN
+-- -------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION change_user_password(
+    p_username TEXT,
+    p_old_password_hash TEXT,
+    p_new_password_hash TEXT,
+    p_old_raw_password TEXT DEFAULT NULL,
+    p_new_raw_password TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    v_user RECORD;
+    v_matched BOOLEAN := false;
+    v_check_input TEXT;
+    v_final_password TEXT;
+BEGIN
+    p_username := TRIM(p_username);
+    v_check_input := COALESCE(NULLIF(p_old_raw_password, ''), p_old_password_hash);
+
+    SELECT id, username, password, role INTO v_user
+    FROM users
+    WHERE LOWER(username) = LOWER(p_username)
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('success', false, 'message', 'Akun pengguna tidak ditemukan.');
+    END IF;
+
+    IF v_user.password LIKE '$2%' THEN
+        v_matched := (v_user.password = crypt(v_check_input, v_user.password));
+    ELSE
+        v_matched := (v_user.password = p_old_password_hash OR v_user.password = v_check_input);
+    END IF;
+
+    IF NOT v_matched THEN
+        RETURN jsonb_build_object('success', false, 'message', 'Kata sandi lama tidak sesuai.');
+    END IF;
+
+    IF p_new_raw_password IS NOT NULL AND p_new_raw_password <> '' THEN
+        v_final_password := crypt(p_new_raw_password, gen_salt('bf', 10));
+    ELSE
+        v_final_password := p_new_password_hash;
+    END IF;
+
+    UPDATE users SET password = v_final_password WHERE id = v_user.id;
+
+    INSERT INTO audit_logs (timestamp, "user", role, action, target, details)
+    VALUES (NOW()::TEXT, v_user.username, v_user.role, 'USER_PASSWORD_CHANGE', v_user.username, 'Pembaruan kata sandi akun via change_user_password RPC');
+
+    RETURN jsonb_build_object('success', true, 'message', 'Password berhasil diperbarui.');
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION admin_reset_user_password(
+    p_admin_username TEXT,
+    p_target_id BIGINT,
+    p_new_password_hash TEXT,
+    p_new_raw_password TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    v_admin RECORD;
+    v_target RECORD;
+    v_final_password TEXT;
+BEGIN
+    p_admin_username := TRIM(p_admin_username);
+    SELECT id, username, role INTO v_admin
+    FROM users
+    WHERE LOWER(username) = LOWER(p_admin_username) AND role = 'super_admin'
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Akses Ditolak: Hanya Super Admin yang berhak mereset kata sandi.';
+    END IF;
+
+    SELECT id, username INTO v_target FROM users WHERE id = p_target_id LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('success', false, 'message', 'Akun pengguna tidak ditemukan.');
+    END IF;
+
+    IF p_new_raw_password IS NOT NULL AND p_new_raw_password <> '' THEN
+        v_final_password := crypt(p_new_raw_password, gen_salt('bf', 10));
+    ELSE
+        v_final_password := p_new_password_hash;
+    END IF;
+
+    UPDATE users SET password = v_final_password WHERE id = p_target_id;
+
+    INSERT INTO audit_logs (timestamp, "user", role, action, target, details)
+    VALUES (NOW()::TEXT, v_admin.username, v_admin.role, 'USER_PASSWORD_RESET', v_target.username, format('Super Admin mereset kata sandi untuk %s', v_target.username));
+
+    RETURN jsonb_build_object('success', true, 'message', format('Kata sandi %s berhasil direset.', v_target.username));
+END;
+$$;
+
+-- -------------------------------------------------------------------------
+-- 5. IZIN EKSEKUSI RPC OLEH KLIEN SUPABASE (ANON & AUTHENTICATED)
 -- -------------------------------------------------------------------------
 GRANT EXECUTE ON FUNCTION verify_user_login(TEXT, TEXT, TEXT) TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION admin_create_user(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION admin_delete_user(TEXT, BIGINT) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION change_user_password(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION admin_reset_user_password(TEXT, BIGINT, TEXT, TEXT) TO anon, authenticated, service_role;

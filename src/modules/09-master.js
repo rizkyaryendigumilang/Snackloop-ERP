@@ -80,7 +80,8 @@ async function renderMaster(customList) {
     const tbody = document.getElementById('master-table-body');
     if(!tbody) return;
     const listToRender = Array.isArray(customList) ? customList : masterData;
-    const canEdit = currentRole === 'super_admin';
+    const isSuperAdmin = currentRole === 'super_admin';
+    const canEdit = isSuperAdmin || currentRole === 'admin_gudang';
     if (listToRender.length === 0) {
         tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400 dark:text-slate-500 italic"><i class="fa-solid fa-magnifying-glass mr-2"></i>Tidak ada produk yang cocok dengan pencarian</td></tr>`;
         return;
@@ -95,7 +96,7 @@ async function renderMaster(customList) {
         `;
 
         let buyPrice = Number(m.buy) || 0;
-        if (buyPrice <= 0 && typeof getCanonicalMasterPrice === 'function') {
+        if (buyPrice <= 0 && isSuperAdmin && typeof getCanonicalMasterPrice === 'function') {
             const c = getCanonicalMasterPrice(m.name);
             if (c && c.buy > 0) {
                 buyPrice = c.buy;
@@ -104,10 +105,10 @@ async function renderMaster(customList) {
             }
         }
         const sellPrice = Number(m.sell) || 0;
-        const buyPriceDisplay = canEdit ? `Rp ${buyPrice.toLocaleString('id-ID')}` : `<span class="opacity-40 italic">-</span>`;
+        const buyPriceDisplay = isSuperAdmin ? `Rp ${buyPrice.toLocaleString('id-ID')}` : `<span class="opacity-40 italic">-</span>`;
 
         let markupDisplay = `<span class="opacity-40 italic">-</span>`;
-        if (canEdit) {
+        if (isSuperAdmin) {
             const diffProfit = sellPrice - buyPrice;
             const markupPct = buyPrice > 0 ? ((diffProfit / buyPrice) * 100) : 0;
             if (diffProfit > 0) {
@@ -219,9 +220,13 @@ function closeEditMasterModal() {
     closeModalById('edit-master-modal');
 }
 
+function canManageMasterProducts() {
+    return currentRole === 'super_admin' || currentRole === 'admin_gudang';
+}
+
 document.getElementById('edit-master-form')?.addEventListener('submit', async function(e) {
     e.preventDefault();
-    if(currentRole === 'view') return showNotification("Akses Ditolak", "Akun view tidak diizinkan.", "error");
+    if(!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan.", "error");
 
     const id = parseInt(document.getElementById('edit-m-id').value);
     const newName = document.getElementById('edit-m-name').value.trim();
@@ -257,10 +262,22 @@ document.getElementById('edit-master-form')?.addEventListener('submit', async fu
     }
 
     oldItem.name = newName;
+    const prevStockQty = Number(oldItem.stock_qty) || 0;
     oldItem.source = newSource;
     oldItem.buy = newBuy;
     oldItem.sell = newSell;
     oldItem.stock_qty = newStock;
+    if (prevStockQty !== newStock && typeof recordStockMovement === 'function') {
+        recordStockMovement({
+            masterId: id,
+            itemName: newName,
+            deltaQty: newStock - prevStockQty,
+            afterQty: newStock,
+            type: 'EDIT_MANUAL',
+            refNo: `M-${id}`,
+            notes: `Ubah stok manual ${prevStockQty} -> ${newStock}`
+        });
+    }
     oldItem.barcode = newBarcode;
     oldItem.wholesale_price = newWholesalePrice;
     oldItem.wholesale_min_qty = newWholesaleQty;
@@ -305,9 +322,129 @@ document.getElementById('edit-master-form')?.addEventListener('submit', async fu
     });
 });
 
+let _activeHistoryMasterId = null;
+
+function recordStockMovement({ masterId = null, itemName = '-', deltaQty = 0, afterQty = 0, type = 'ADJ', refNo = '-', notes = '-' }) {
+    if (typeof stockMovementsData === 'undefined' || !Array.isArray(stockMovementsData)) return;
+    const entry = {
+        id: 'sm_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        date: typeof getLocalDateStr === 'function' ? getLocalDateStr() : new Date().toISOString().slice(0, 10),
+        master_id: masterId ? Number(masterId) : null,
+        item_name: itemName,
+        movement_type: type,
+        delta_qty: Number(deltaQty) || 0,
+        after_qty: Number(afterQty) || 0,
+        ref_no: refNo || '-',
+        notes: notes || '-',
+        operator: (typeof currentUser !== 'undefined' && currentUser) ? currentUser : 'system'
+    };
+    stockMovementsData.unshift(entry);
+    if (stockMovementsData.length > 500) stockMovementsData.length = 500;
+    if (typeof saveCacheToLocal === 'function') saveCacheToLocal();
+    if (typeof dispatchMutation === 'function') {
+        const cloudRow = {
+            date: entry.date,
+            master_id: entry.master_id,
+            item_name: entry.item_name,
+            movement_type: entry.movement_type,
+            delta_qty: entry.delta_qty,
+            after_qty: entry.after_qty,
+            ref_no: entry.ref_no,
+            notes: entry.notes,
+            operator: entry.operator
+        };
+        dispatchMutation({ type: 'INSERT_STOCK_MOVEMENT', payload: { data: cloudRow } }, async () => {
+            try { await supabaseClient.from('stock_movements').insert([cloudRow]); } catch (e) {}
+        });
+    }
+    return entry;
+}
+
+function addMasterBatch({ masterId, expiryDate = null, qty = 0, buyPrice = 0, batchCode = '', notes = '-' }) {
+    if (!masterId || qty <= 0 || typeof masterBatchesData === 'undefined' || !Array.isArray(masterBatchesData)) return null;
+    const dateStr = (typeof getLocalDateStr === 'function' ? getLocalDateStr() : new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+    const batch = {
+        id: 'mb_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        master_id: Number(masterId),
+        batch_code: batchCode || `B-${dateStr}-${String(Date.now()).slice(-4)}`,
+        expiry_date: expiryDate || null,
+        initial_qty: Number(qty) || 0,
+        remaining_qty: Number(qty) || 0,
+        buy_price: Number(buyPrice) || 0,
+        notes: notes || '-'
+    };
+    masterBatchesData.push(batch);
+    const mItem = masterData.find(m => Number(m.id) === Number(masterId));
+    if (mItem && expiryDate && (!mItem.expiry_date || expiryDate < mItem.expiry_date)) {
+        mItem.expiry_date = expiryDate;
+    }
+    if (typeof saveCacheToLocal === 'function') saveCacheToLocal();
+    if (typeof dispatchMutation === 'function') {
+        const cloudRow = {
+            master_id: batch.master_id,
+            batch_code: batch.batch_code,
+            expiry_date: batch.expiry_date,
+            initial_qty: batch.initial_qty,
+            remaining_qty: batch.remaining_qty,
+            buy_price: batch.buy_price,
+            notes: batch.notes
+        };
+        dispatchMutation({ type: 'INSERT_MASTER_BATCH', payload: { data: cloudRow } }, async () => {
+            try {
+                const { data } = await supabaseClient.from('master_batches').insert([cloudRow]).select();
+                if (data && data[0]) { batch.id = data[0].id; saveCacheToLocal(); }
+            } catch (e) {}
+        });
+    }
+    return batch;
+}
+
+function consumeMasterBatchesFefo(masterId, qty) {
+    if (!masterId || qty <= 0 || typeof masterBatchesData === 'undefined' || !Array.isArray(masterBatchesData)) return;
+    let remNeed = Number(qty) || 0;
+    const candidates = masterBatchesData
+        .filter(b => Number(b.master_id) === Number(masterId) && Number(b.remaining_qty) > 0)
+        .sort((a, b) => (a.expiry_date || '9999-12-31').localeCompare(b.expiry_date || '9999-12-31'));
+
+    candidates.forEach(b => {
+        if (remNeed <= 0) return;
+        const take = Math.min(Number(b.remaining_qty), remNeed);
+        b.remaining_qty -= take;
+        remNeed -= take;
+        if (b.id && !String(b.id).startsWith('mb_') && typeof dispatchMutation === 'function') {
+            dispatchMutation(
+                { type: 'UPDATE_MASTER_BATCH', payload: { data: { id: b.id, remaining_qty: b.remaining_qty } } },
+                async () => { try { await supabaseClient.from('master_batches').update({ remaining_qty: b.remaining_qty }).eq('id', b.id); } catch (e) {} }
+            );
+        }
+    });
+
+    // Update Master nearest active expiry
+    const mItem = masterData.find(m => Number(m.id) === Number(masterId));
+    const nextActive = masterBatchesData
+        .filter(b => Number(b.master_id) === Number(masterId) && Number(b.remaining_qty) > 0 && b.expiry_date)
+        .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))[0];
+    if (mItem && nextActive) mItem.expiry_date = nextActive.expiry_date;
+}
+
+function switchHistoryModalTab(tabKey = 'price') {
+    ['price', 'stock', 'batches'].forEach(k => {
+        const btn = document.getElementById(`hist-tab-${k}`);
+        const pane = document.getElementById(`hist-pane-${k}`);
+        const isActive = k === tabKey;
+        if (btn) {
+            btn.className = isActive
+                ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow-sm'
+                : 'px-3 py-1.5 rounded-lg text-xs font-semibold theme-input border opacity-80 hover:opacity-100';
+        }
+        if (pane) pane.classList.toggle('hidden', !isActive);
+    });
+}
+
 function openHistoryModal(masterId) {
     const item = masterData.find(m => m.id === masterId);
     if(!item) return;
+    _activeHistoryMasterId = masterId;
 
     document.getElementById('history-product-title').innerText = item.name;
     const tbody = document.getElementById('history-table-body');
@@ -335,7 +472,131 @@ function openHistoryModal(masterId) {
         tbody.innerHTML = rows;
     }
 
+    // Populate Kartu Stok (stock_movements)
+    const stockBody = document.getElementById('history-stock-body');
+    if (stockBody) {
+        const movs = (typeof stockMovementsData !== 'undefined' ? stockMovementsData : []).filter(
+            sm => Number(sm.master_id) === Number(masterId) || sm.item_name === item.name
+        );
+        stockBody.innerHTML = movs.length === 0
+            ? `<tr><td colspan="5" class="p-4 text-center opacity-60">Belum ada mutasi stok tercatat untuk produk ini.</td></tr>`
+            : movs.map(sm => {
+                const delta = Number(sm.delta_qty) || 0;
+                const dBadge = delta > 0
+                    ? `<span class="font-bold text-emerald-600 dark:text-emerald-400">+${delta}</span>`
+                    : `<span class="font-bold text-rose-600 dark:text-rose-400">${delta}</span>`;
+                return `
+                    <tr class="hover:bg-slate-50/50">
+                        <td class="p-2 border border-inherit font-mono text-[11px]">${escapeHtml(sm.date)}</td>
+                        <td class="p-2 border border-inherit"><span class="px-1.5 py-0.5 rounded text-[10px] font-bold border theme-input">${escapeHtml(sm.movement_type)}</span></td>
+                        <td class="p-2 border border-inherit font-mono text-center">${dBadge}</td>
+                        <td class="p-2 border border-inherit font-mono text-center font-bold">${sm.after_qty}</td>
+                        <td class="p-2 border border-inherit text-[11px] opacity-80">${escapeHtml(sm.ref_no || '-')} • ${escapeHtml(sm.notes || '-')}</td>
+                    </tr>`;
+            }).join('');
+    }
+
+    // Populate Batch FEFO aktif
+    const batchBody = document.getElementById('history-batches-body');
+    if (batchBody) {
+        const batches = (typeof masterBatchesData !== 'undefined' ? masterBatchesData : [])
+            .filter(b => Number(b.master_id) === Number(masterId))
+            .sort((a, b) => (a.expiry_date || '9999-12-31').localeCompare(b.expiry_date || '9999-12-31'));
+        batchBody.innerHTML = batches.length === 0
+            ? `<tr><td colspan="4" class="p-4 text-center opacity-60">Belum ada batch kedaluwarsa terpisah. Gunakan Restock Supplier untuk mencatat batch baru.</td></tr>`
+            : batches.map(b => `
+                <tr class="hover:bg-slate-50/50 ${Number(b.remaining_qty) <= 0 ? 'opacity-50' : ''}">
+                    <td class="p-2 border border-inherit font-mono font-bold text-indigo-500">${escapeHtml(b.batch_code)}</td>
+                    <td class="p-2 border border-inherit font-mono">${escapeHtml(b.expiry_date || 'Tanpa Exp')}</td>
+                    <td class="p-2 border border-inherit text-center font-mono">${b.initial_qty}</td>
+                    <td class="p-2 border border-inherit text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">${b.remaining_qty}</td>
+                </tr>`).join('');
+    }
+
+    switchHistoryModalTab('stock');
     openModalById('history-master-modal');
+}
+
+function openStockOpnameModal() {
+    if (!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan melakukan Stok Opname.", "error");
+    const tbody = document.getElementById('opname-table-body');
+    if (!tbody) return;
+    tbody.innerHTML = (masterData || []).map(m => {
+        const sysQty = Number(m.stock_qty) || 0;
+        return `
+            <tr class="hover:bg-slate-50/50">
+                <td class="p-2 border border-inherit font-semibold">${escapeHtml(m.name)} <span class="text-[10px] opacity-60 block">${escapeHtml(m.source || '')}</span></td>
+                <td class="p-2 border border-inherit text-center font-mono font-bold">${sysQty}</td>
+                <td class="p-2 border border-inherit text-center">
+                    <input type="number" min="0" id="opname-phys-${m.id}" data-sys="${sysQty}" value="${sysQty}" oninput="updateOpnameRowDiff(${m.id})" class="theme-input border rounded-lg px-2 py-1 w-20 text-center font-mono text-xs outline-none">
+                </td>
+                <td id="opname-diff-${m.id}" class="p-2 border border-inherit text-center font-mono text-xs opacity-60">0</td>
+                <td class="p-2 border border-inherit">
+                    <input type="text" id="opname-note-${m.id}" placeholder="Alasan (opsional)" class="theme-input border rounded-lg px-2 py-1 w-full text-xs outline-none">
+                </td>
+            </tr>`;
+    }).join('');
+    openModalById('stock-opname-modal');
+}
+
+function closeStockOpnameModal() {
+    closeModalById('stock-opname-modal');
+}
+
+function updateOpnameRowDiff(masterId) {
+    const inp = document.getElementById(`opname-phys-${masterId}`);
+    const diffEl = document.getElementById(`opname-diff-${masterId}`);
+    if (!inp || !diffEl) return;
+    const sysQty = Number(inp.getAttribute('data-sys')) || 0;
+    const physQty = Math.max(0, parseInt(inp.value, 10) || 0);
+    const diff = physQty - sysQty;
+    diffEl.innerText = diff > 0 ? `+${diff}` : String(diff);
+    diffEl.className = `p-2 border border-inherit text-center font-mono text-xs font-bold ${diff > 0 ? 'text-emerald-600' : diff < 0 ? 'text-rose-600' : 'opacity-60'}`;
+}
+
+async function saveStockOpname() {
+    if (!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang.", "error");
+    const patches = [];
+    (masterData || []).forEach(m => {
+        const inp = document.getElementById(`opname-phys-${m.id}`);
+        if (!inp) return;
+        const sysQty = Number(m.stock_qty) || 0;
+        const physQty = Math.max(0, parseInt(inp.value, 10) || 0);
+        const delta = physQty - sysQty;
+        if (delta !== 0) {
+            const note = document.getElementById(`opname-note-${m.id}`)?.value.trim() || 'Penyesuaian Stok Opname';
+            m.stock_qty = physQty;
+            recordStockMovement({
+                masterId: m.id, itemName: m.name, deltaQty: delta, afterQty: physQty,
+                type: 'OPNAME', refNo: `OPN-${getLocalDateStr()}`, notes: note
+            });
+            patches.push({ id: m.id, name: m.name, deltaQty: delta, stock_qty: physQty });
+        }
+    });
+
+    if (patches.length === 0) {
+        return showNotification("Info", "Tidak ada selisih stok fisik yang berubah.", "info");
+    }
+
+    saveCacheToLocal();
+    renderMaster();
+    renderDropdowns();
+    closeStockOpnameModal();
+    logAuditActivity('STOCK_OPNAME', `${patches.length} Produk`, patches.map(p => `${p.name} (${p.deltaQty > 0 ? '+' : ''}${p.deltaQty})`).join(', '));
+    showNotification("Sukses", `Stok Opname untuk ${patches.length} produk berhasil disimpan!`, "success");
+
+    for (const p of patches) {
+        dispatchMutation(
+            { type: 'UPDATE_MASTER', payload: { id: p.id, updates: { stock_qty: p.stock_qty }, deltaQty: p.deltaQty } },
+            async () => {
+                if (typeof syncMasterStockDeltaCloud === 'function') {
+                    await syncMasterStockDeltaCloud(p.id, p.deltaQty, p.stock_qty);
+                } else {
+                    await supabaseClient.from('master').update({ stock_qty: p.stock_qty }).eq('id', p.id);
+                }
+            }
+        );
+    }
 }
 
 function closeHistoryModal() {
@@ -343,7 +604,7 @@ function closeHistoryModal() {
 }
 
 function confirmDeleteMaster(id) {
-    if(currentRole === 'view') return showNotification("Peringatan", "Akun Viewer hanya dapat melihat data dan tidak diizinkan menghapus produk.", "warning");
+    if(!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan menghapus produk.", "warning");
     showConfirmModal("Konfirmasi Hapus", "Apakah Anda yakin ingin menghapus produk master ini?", async () => {
         const idx = masterData.findIndex(m => m.id === id);
         const item = idx !== -1 ? masterData[idx] : null;
@@ -366,7 +627,7 @@ function confirmDeleteMaster(id) {
 
 document.getElementById('master-form')?.addEventListener('submit', async function(e) {
     e.preventDefault();
-    if(currentRole === 'view') return showNotification("Peringatan", "Akun Viewer hanya dapat melihat data dan tidak diizinkan menambah produk.", "warning");
+    if(!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan menambah produk.", "warning");
     
     let rawName = document.getElementById('m-name').value.trim();
     let normalizedName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
@@ -399,6 +660,18 @@ document.getElementById('master-form')?.addEventListener('submit', async functio
         expiry_date: expiryDate
     };
     masterData.push(tempMaster);
+    if (stockQty > 0) {
+        recordStockMovement({
+            masterId: tempMaster.id,
+            itemName: normalizedName,
+            deltaQty: stockQty,
+            afterQty: stockQty,
+            type: 'INIT_STOCK',
+            refNo: 'MASTER-NEW',
+            notes: 'Stok awal produk master'
+        });
+        if (expiryDate) addMasterBatch({ masterId: tempMaster.id, expiryDate, qty: stockQty, buyPrice: buy, notes: 'Stok awal master' });
+    }
     saveCacheToLocal();
     renderMaster();
     renderDropdowns();
@@ -442,22 +715,37 @@ async function renderCustomer() {
     const tbody = document.getElementById('cust-table-body');
     if(!tbody) return;
     const isSuperAdmin = currentRole === 'super_admin';
+    const unpaidByCust = new Map();
+    if (typeof transactionData === 'object' && transactionData !== null) {
+        for (const mk in transactionData) {
+            (transactionData[mk] || []).forEach(t => {
+                if (t && t.customer && t.status !== 'Lunas') {
+                    const prev = unpaidByCust.get(t.customer) || { total: 0, count: 0 };
+                    prev.total += Number(t.totalSell) || 0;
+                    prev.count += 1;
+                    unpaidByCust.set(t.customer, prev);
+                }
+            });
+        }
+    }
+    if (typeof invoiceData !== 'undefined' && Array.isArray(invoiceData)) {
+        invoiceData.forEach(inv => {
+            if (inv && inv.customer_name && inv.status !== 'Lunas' && Number(inv.paid_amount) > 0) {
+                const prev = unpaidByCust.get(inv.customer_name);
+                if (prev) prev.total = Math.max(0, prev.total - Number(inv.paid_amount));
+            }
+        });
+    }
+
     const rows = customerData.map((c) => {
         const action = isSuperAdmin ? `<button onclick="confirmDeleteCustomer(${c.id})" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold"><i class="fa-solid fa-trash mr-1"></i> Hapus</button>` : '-';
         const safeName = escapeHtml(c.name || '');
         const safePhone = escapeHtml(c.phone || '');
         const safeCustParam = encodeURIComponent(c.name || '').replace(/'/g, "%27");
 
-        let unpaidTotal = 0;
-        let unpaidCount = 0;
-        if (typeof transactionData === 'object' && transactionData !== null) {
-            Object.values(transactionData).flat().forEach(t => {
-                if (t && t.customer === c.name && t.status !== 'Lunas') {
-                    unpaidTotal += Number(t.totalSell) || 0;
-                    unpaidCount++;
-                }
-            });
-        }
+        const unpaidInfo = unpaidByCust.get(c.name) || { total: 0, count: 0 };
+        const unpaidTotal = unpaidInfo.total;
+        const unpaidCount = unpaidInfo.count;
 
         let debtStatusHtml = '';
         if (unpaidTotal > 0) {
@@ -536,7 +824,7 @@ function sendCustomerDebtReminder(custParam) {
     }
     msg += `Mohon konfirmasi jika sudah melakukan pembayaran/transfer. Terima kasih banyak atas kerjasamanya! 🙏`;
 
-    const cleanPhone = String(cust.phone).replace(/\D/g, '').replace(/^0/, '62');
+    const cleanPhone = normalizeWaPhone(cust.phone, appSettings?.whatsappPhone || '628123456789');
     const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
     window.open(waUrl, '_blank');
 }
@@ -567,9 +855,7 @@ document.getElementById('cust-form')?.addEventListener('submit', async function(
     
     let rawCust = document.getElementById('cu-name').value.trim();
     let normCust = rawCust.charAt(0).toUpperCase() + rawCust.slice(1);
-    let rawPhone = typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(document.getElementById('cu-phone').value)
-        : document.getElementById('cu-phone').value.trim().replace(/\D/g, '').replace(/^0/, '62');
+    let rawPhone = normalizeWaPhone(document.getElementById('cu-phone').value);
 
     const tempCust = { id: Date.now(), name: normCust, phone: rawPhone };
     customerData.push(tempCust);

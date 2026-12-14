@@ -27,6 +27,10 @@ let invoiceData = [];
 let priceHistoryData = []; 
 let returnData = [];
 let auditLogData = [];
+let stockMovementsData = [];
+let purchaseOrderData = [];
+let invoicePaymentsData = [];
+let masterBatchesData = [];
 let currentAuditActionFilter = 'all';
 let currentAuditSearchKeyword = '';
 let currentReturnStatusFilter = 'all';
@@ -87,6 +91,10 @@ window.SnackLoop = {
         priceHistoryData,
         returnData,
         auditLogData,
+        stockMovementsData,
+        purchaseOrderData,
+        invoicePaymentsData,
+        masterBatchesData,
         activeMonthSheet,
         activeTransactionYear,
         activeInvoiceMonthSheet,
@@ -117,6 +125,10 @@ window.SnackLoop = {
         getExpenses: () => expenseData,
         getInvoices: () => invoiceData,
         getJastip: () => (typeof jastipData !== 'undefined' ? jastipData : []),
+        getStockMovements: () => stockMovementsData,
+        getPurchaseOrders: () => purchaseOrderData,
+        getInvoicePayments: () => invoicePaymentsData,
+        getMasterBatches: () => masterBatchesData,
         findProductById: (id) => masterData.find(m => m.id === Number(id)),
         findBatchById: (id) => repackData.find(r => r.id === String(id)),
         updateProductStock: (id, newStock) => {
@@ -594,6 +606,10 @@ function applyStateBundle(data) {
     if (data.returnData) returnData = data.returnData;
     if (data.jastipData && typeof jastipData !== 'undefined') jastipData = data.jastipData;
     if (Array.isArray(data.auditLogData)) auditLogData = data.auditLogData;
+    if (Array.isArray(data.stockMovementsData)) stockMovementsData = data.stockMovementsData;
+    if (Array.isArray(data.purchaseOrderData)) purchaseOrderData = data.purchaseOrderData;
+    if (Array.isArray(data.invoicePaymentsData)) invoicePaymentsData = data.invoicePaymentsData;
+    if (Array.isArray(data.masterBatchesData)) masterBatchesData = data.masterBatchesData;
 }
 
 function refreshAllViews() {
@@ -601,6 +617,7 @@ function refreshAllViews() {
     if (typeof renderMaster === 'function') renderMaster();
     if (typeof renderCustomer === 'function') renderCustomer();
     if (typeof renderAgents === 'function') renderAgents();
+    if (typeof renderPurchaseOrders === 'function') renderPurchaseOrders();
     if (typeof renderRepackWarehouse === 'function') renderRepackWarehouse();
     if (typeof renderInvoicesTable === 'function') renderInvoicesTable();
     if (typeof renderReturns === 'function') renderReturns();
@@ -1119,19 +1136,18 @@ function getEffectiveTrxProfit(t) {
     const isNegative = (Number(t.qty) < 0) || Boolean(t.isReturn);
     const extraCost = Math.abs(Number(t.extraCost) || 0);
 
-    // 1. Jika profit per item teridentifikasi
+    // 1. Utamakan invarian akuntansi (Total Jual - Total Modal Efektif yang sudah mencakup extraCost)
+    const effModal = getEffectiveTrxModal(t);
+    const totalSell = Number(t.totalSell) || ((Number(t.sell || t.sell_price || 0)) * (Number(t.qty) || 1));
+    if (effModal !== 0 && totalSell !== 0) {
+        return totalSell - effModal;
+    }
+
+    // 2. Fallback dari unitProfit bila modal belum tercatat & tak ada di katalog
     const unitProfit = getEffectiveTrxUnitProfit(t);
     if (unitProfit !== 0) {
         const raw = (unitProfit * qty) - extraCost;
         return isNegative ? -Math.abs(raw) : raw;
-    }
-
-    // 2. Hitung dari effective modal dan totalSell
-    const effModal = getEffectiveTrxModal(t);
-    const totalSell = Number(t.totalSell) || ((Number(t.sell || t.sell_price || 0)) * (Number(t.qty) || 1));
-    if (effModal !== 0 && totalSell !== 0) {
-        const diff = totalSell - effModal;
-        return diff;
     }
 
     // 3. Khusus jasa murni / fee ongkir tanpa modal fisik (source: Jasa / nama mengandung Jasa)
@@ -1774,7 +1790,11 @@ function _executeSaveCache(forceSync = false) {
         priceHistoryData: isSuperAdmin ? priceHistoryData : [], 
         returnData, 
         userData: isSuperAdmin ? userData : (currentUser ? [{ username: currentUser, role: currentRole }] : []), 
-        jastipData: jData 
+        jastipData: jData,
+        stockMovementsData: typeof stockMovementsData !== 'undefined' ? stockMovementsData : [],
+        purchaseOrderData: typeof purchaseOrderData !== 'undefined' ? purchaseOrderData : [],
+        invoicePaymentsData: typeof invoicePaymentsData !== 'undefined' ? invoicePaymentsData : [],
+        masterBatchesData: typeof masterBatchesData !== 'undefined' ? masterBatchesData : []
     };
 
     // 1. Asinkron ke IndexedDB (Kapasitas Besar & Non-Blocking)
@@ -1891,6 +1911,10 @@ async function loadCacheFromLocal() {
         invoiceData = data.invoiceData || [];
         priceHistoryData = isSuperAdmin ? (data.priceHistoryData || []) : [];
         returnData = data.returnData || [];
+        if (Array.isArray(data.stockMovementsData) && typeof stockMovementsData !== 'undefined') stockMovementsData = data.stockMovementsData;
+        if (Array.isArray(data.purchaseOrderData) && typeof purchaseOrderData !== 'undefined') purchaseOrderData = data.purchaseOrderData;
+        if (Array.isArray(data.invoicePaymentsData) && typeof invoicePaymentsData !== 'undefined') invoicePaymentsData = data.invoicePaymentsData;
+        if (Array.isArray(data.masterBatchesData) && typeof masterBatchesData !== 'undefined') masterBatchesData = data.masterBatchesData;
         userData = isSuperAdmin ? (data.userData && data.userData.length > 0 ? data.userData : [
             { id: 1, username: 'admin', role: 'super_admin' }
         ]) : (currentUser ? [{ username: currentUser, role: currentRole }] : []);
@@ -2093,6 +2117,34 @@ async function syncInvoicePayloadToCloud(inv) {
     }
 }
 
+async function syncMasterStockDeltaCloud(id, deltaQty, fallbackStockQty) {
+    if (!id || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    const delta = Number(deltaQty);
+    if (Number.isFinite(delta) && delta !== 0 && typeof supabaseClient.rpc === 'function') {
+        try {
+            const { data: res, error } = await supabaseClient.rpc('adjust_master_stock', { p_master_id: Number(id), p_delta: Math.trunc(delta) });
+            if (!error && res && res.success) return res;
+        } catch (e) {}
+    }
+    if (fallbackStockQty !== undefined && fallbackStockQty !== null) {
+        return supabaseClient.from('master').update({ stock_qty: fallbackStockQty }).eq('id', id);
+    }
+}
+
+async function syncRepackStockDeltaCloud(id, deltaQty, fallbackRemainingQty) {
+    if (!id || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+    const delta = Number(deltaQty);
+    if (Number.isFinite(delta) && delta !== 0 && typeof supabaseClient.rpc === 'function') {
+        try {
+            const { data: res, error } = await supabaseClient.rpc('adjust_repack_stock', { p_repack_id: String(id), p_delta: Math.trunc(delta) });
+            if (!error && res && res.success) return res;
+        } catch (e) {}
+    }
+    if (fallbackRemainingQty !== undefined && fallbackRemainingQty !== null) {
+        return supabaseClient.from('repack').update({ remaining_qty: fallbackRemainingQty }).eq('id', id);
+    }
+}
+
 async function syncDailyInvoiceCloud(invSync) {
     if (!invSync || !invSync.inv || typeof supabaseClient === 'undefined' || !supabaseClient) return;
     const invObj = invSync.inv;
@@ -2124,6 +2176,13 @@ const OUTBOX_SIMPLE_ROUTES = {
     INSERT_RETURN: { table: 'returns', op: 'insert', unwrapData: true },
     UPDATE_RETURN: { table: 'returns', op: 'update', unwrapData: true },
     DELETE_RETURN: { table: 'returns', op: 'delete', unwrapData: true },
+    INSERT_STOCK_MOVEMENT: { table: 'stock_movements', op: 'insert', unwrapData: true, softFail: true },
+    INSERT_PURCHASE_ORDER: { table: 'purchase_orders', op: 'insert', unwrapData: true, softFail: true },
+    UPDATE_PURCHASE_ORDER: { table: 'purchase_orders', op: 'update', unwrapData: true, softFail: true },
+    DELETE_PURCHASE_ORDER: { table: 'purchase_orders', op: 'delete', softFail: true },
+    INSERT_INVOICE_PAYMENT: { table: 'invoice_payments', op: 'insert', unwrapData: true, softFail: true },
+    INSERT_MASTER_BATCH: { table: 'master_batches', op: 'insert', unwrapData: true, softFail: true },
+    UPDATE_MASTER_BATCH: { table: 'master_batches', op: 'update', unwrapData: true, softFail: true },
     INSERT_AUDIT_LOG: { table: 'audit_logs', op: 'insert', unwrapData: true, softFail: true }
 };
 
@@ -2138,7 +2197,11 @@ async function syncSingleOutboxItem(item) {
             else if (route.op === 'insert') res = await supabaseClient.from(route.table).insert([data]);
             else if (route.op === 'upsert') res = await supabaseClient.from(route.table).upsert([data]);
             else if (route.op === 'update') res = await supabaseClient.from(route.table).update(data).eq('id', data.id);
-            else if (route.op === 'delete') res = await supabaseClient.from(route.table).delete().eq('id', data.id || item.payload.id);
+            else if (route.op === 'delete') {
+                const delId = data.id || item.payload.id;
+                if (typeof delId === 'string' && /^(inv_|trx_|exp_)/.test(delId)) return;
+                res = await supabaseClient.from(route.table).delete().eq('id', delId);
+            }
             if (res && res.error && !route.softFail) throw res.error;
         } catch (err) {
             if (!route.softFail) throw err;
@@ -2164,7 +2227,7 @@ async function syncSingleOutboxItem(item) {
                 if (!rpcErr && rpcRes && rpcRes.success) {
                     rpcSuccess = true;
                     if (masterUp && masterUp.id) {
-                        await supabaseClient.from('master').update({ stock_qty: masterUp.newStockQty }).eq('id', masterUp.id);
+                        await syncMasterStockDeltaCloud(masterUp.id, masterUp.deltaQty, masterUp.newStockQty);
                     }
                     const newTrxId = rpcRes.trx_id || rpcRes.new_trx_id;
                     if (newTrxId) {
@@ -2181,14 +2244,10 @@ async function syncSingleOutboxItem(item) {
         if (!rpcSuccess) {
             // Fallback REST path jika RPC belum aktif di Supabase
             if (repackUp) {
-                await supabaseClient.from('repack')
-                    .update({ remaining_qty: repackUp.newRemainingQty })
-                    .eq('id', repackUp.batchId);
+                await syncRepackStockDeltaCloud(repackUp.batchId, -(Number(repackUp.deductQty) || 0), repackUp.newRemainingQty);
             }
             if (masterUp && masterUp.id) {
-                await supabaseClient.from('master')
-                    .update({ stock_qty: masterUp.newStockQty })
-                    .eq('id', masterUp.id);
+                await syncMasterStockDeltaCloud(masterUp.id, masterUp.deltaQty, masterUp.newStockQty);
             }
             if (trxRow) {
                 const { data: insertedTrx, error: trxErr } = await supabaseClient.from('transactions').insert([trxRow]).select();
@@ -2202,6 +2261,10 @@ async function syncSingleOutboxItem(item) {
             }
         }
     } else if (item.type === 'INSERT_BULK_TRANSACTIONS') {
+        const masterUps = item.payload && Array.isArray(item.payload.masterUpdates) ? item.payload.masterUpdates : [];
+        if (masterUps.length > 0) {
+            await Promise.all(masterUps.map(u => syncMasterStockDeltaCloud(u.id, u.deltaQty, u.newStockQty)));
+        }
         const rows = item.payload && Array.isArray(item.payload.transactions) ? item.payload.transactions : [];
         if (rows.length > 0) {
             const { data: insertedTrx, error: trxErr } = await supabaseClient.from('transactions').insert(rows).select();
@@ -2240,9 +2303,7 @@ async function syncSingleOutboxItem(item) {
             }
         }
         if (item.payload.masterRestore && item.payload.masterRestore.id) {
-            await supabaseClient.from('master')
-                .update({ stock_qty: item.payload.masterRestore.stock_qty })
-                .eq('id', item.payload.masterRestore.id);
+            await syncMasterStockDeltaCloud(item.payload.masterRestore.id, item.payload.masterRestore.deltaQty, item.payload.masterRestore.stock_qty);
         }
         if (item.payload.id && !String(item.payload.id).startsWith('trx_')) {
             const { error } = await supabaseClient.from('transactions').delete().eq('id', item.payload.id);
@@ -2267,14 +2328,19 @@ async function syncSingleOutboxItem(item) {
         }
         await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'UPDATE_TRANSACTION') {
-        if (item.payload && item.payload.id && !String(item.payload.id).startsWith('trx_')) {
-            const { id: trxId, invSync, ...updateData } = item.payload;
-            const { error } = await supabaseClient.from('transactions')
-                .update(updateData)
-                .eq('id', trxId);
-            if (error) throw error;
+        if (item.payload && item.payload.id) {
+            const { id: trxId, invSync, invSyncNew, repackStockPatch, masterStockPatch, ...updateData } = item.payload;
+            if (!String(trxId).startsWith('trx_')) {
+                const { error } = await supabaseClient.from('transactions')
+                    .update(updateData)
+                    .eq('id', trxId);
+                if (error) throw error;
+            }
+            if (repackStockPatch) await syncRepackStockDeltaCloud(repackStockPatch.id, repackStockPatch.deltaQty, repackStockPatch.remaining_qty);
+            if (masterStockPatch) await syncMasterStockDeltaCloud(masterStockPatch.id, masterStockPatch.deltaQty, masterStockPatch.stock_qty);
+            await syncDailyInvoiceCloud(invSync);
+            if (invSyncNew) await syncDailyInvoiceCloud(invSyncNew);
         }
-        await syncDailyInvoiceCloud(item.payload.invSync);
     } else if (item.type === 'DELETE_MONTH_SHEET') {
         if (item.payload && item.payload.month_key) {
             const { error } = await supabaseClient.from('transactions').delete().eq('month_key', item.payload.month_key);
@@ -2292,6 +2358,24 @@ async function syncSingleOutboxItem(item) {
         if (error) throw error;
         if (item.payload.history) {
             await supabaseClient.from('price_history').insert([item.payload.history]);
+        }
+    } else if (item.type === 'UPDATE_INVOICE_PAYMENT') {
+        const { invId, invoiceNumber, status, paidAmount, paymentRecord, customerName, date } = item.payload || {};
+        if (paymentRecord) {
+            try { await supabaseClient.from('invoice_payments').insert([paymentRecord]); } catch (e) {}
+        }
+        const matchCol = (invId && !String(invId).startsWith('inv_')) ? 'id' : 'invoice_number';
+        const matchVal = matchCol === 'id' ? invId : invoiceNumber;
+        if (matchVal) {
+            const { error } = await supabaseClient.from('invoices').update({ status, paid_amount: paidAmount }).eq(matchCol, matchVal);
+            if (error) {
+                await supabaseClient.from('invoices').update({ status }).eq(matchCol, matchVal);
+            }
+        }
+        if (status === 'Lunas' && customerName) {
+            let trxQuery = supabaseClient.from('transactions').update({ status: 'Lunas' }).eq('customer', customerName);
+            if (date) trxQuery = trxQuery.eq('date', date);
+            await trxQuery;
         }
     } else if (item.type === 'UPDATE_INVOICE_PAID') {
         if (item.payload.invId && !String(item.payload.invId).startsWith('inv_')) {
@@ -2353,17 +2437,38 @@ async function syncBatchedItems(type, batchItems) {
     }
 
     if (type === 'INSERT_TRANSACTION') {
-        // 1. Batch Repack Stock Updates (ambil remaining_qty paling mutakhir per batchId)
+        // 1. Batch Repack & Master Stock Updates (akumulasi delta atomik per ID)
         const repackMap = new Map();
+        const masterMap = new Map();
         batchItems.forEach(it => {
             if (it.payload && it.payload.repackUpdate) {
-                repackMap.set(it.payload.repackUpdate.batchId, it.payload.repackUpdate.newRemainingQty);
+                const ru = it.payload.repackUpdate;
+                const prev = repackMap.get(ru.batchId) || { qty: ru.newRemainingQty, delta: 0 };
+                repackMap.set(ru.batchId, {
+                    qty: ru.newRemainingQty,
+                    delta: prev.delta - (Number(ru.deductQty) || 0)
+                });
+            }
+            if (it.payload && it.payload.masterUpdate && it.payload.masterUpdate.id) {
+                const mu = it.payload.masterUpdate;
+                const prev = masterMap.get(mu.id) || { qty: mu.newStockQty, delta: 0 };
+                masterMap.set(mu.id, {
+                    qty: mu.newStockQty,
+                    delta: prev.delta + (Number(mu.deltaQty) || 0)
+                });
             }
         });
         if (repackMap.size > 0) {
             await Promise.all(
-                Array.from(repackMap.entries()).map(([batchId, qty]) =>
-                    supabaseClient.from('repack').update({ remaining_qty: qty }).eq('id', batchId)
+                Array.from(repackMap.entries()).map(([batchId, info]) =>
+                    syncRepackStockDeltaCloud(batchId, info.delta, info.qty)
+                )
+            );
+        }
+        if (masterMap.size > 0) {
+            await Promise.all(
+                Array.from(masterMap.entries()).map(([mId, info]) =>
+                    syncMasterStockDeltaCloud(mId, info.delta, info.qty)
                 )
             );
         }
@@ -2383,7 +2488,7 @@ async function syncBatchedItems(type, batchItems) {
         for (const inv of invPayloads) {
             await syncInvoicePayloadToCloud(inv);
         }
-    } else if (OUTBOX_SIMPLE_ROUTES[type] && OUTBOX_SIMPLE_ROUTES[type].op !== 'update') {
+    } else if (OUTBOX_SIMPLE_ROUTES[type] && OUTBOX_SIMPLE_ROUTES[type].op !== 'update' && OUTBOX_SIMPLE_ROUTES[type].table !== 'expenses' && OUTBOX_SIMPLE_ROUTES[type].table !== 'jastip_orders') {
         const route = OUTBOX_SIMPLE_ROUTES[type];
         if (route.op === 'insert' || route.op === 'upsert') {
             const rows = batchItems.map(it => (route.unwrapData && it.payload && it.payload.data) ? it.payload.data : it.payload).filter(Boolean);
@@ -2392,23 +2497,39 @@ async function syncBatchedItems(type, batchItems) {
                 : await supabaseClient.from(route.table).insert(rows);
             if (error && !route.softFail) throw error;
         } else if (route.op === 'delete') {
-            const ids = batchItems.map(it => it.payload.id || (it.payload.data && it.payload.data.id)).filter(Boolean);
-            const { error } = await supabaseClient.from(route.table).delete().in('id', ids);
-            if (error && !route.softFail) throw error;
+            const ids = batchItems.map(it => it.payload.id || (it.payload.data && it.payload.data.id)).filter(id => id && !(typeof id === 'string' && /^(inv_|trx_|exp_)/.test(id)));
+            if (ids.length > 0) {
+                const { error } = await supabaseClient.from(route.table).delete().in('id', ids);
+                if (error && !route.softFail) throw error;
+            }
         }
     } else if (type === 'DELETE_TRANSACTION') {
-        // Kembalikan stok repack jika ada
-        batchItems.forEach(it => {
+        // Kembalikan stok repack & master jika ada
+        const masterRestoreMap = new Map();
+        for (const it of batchItems) {
             if (it.payload && it.payload.source === 'Repack' && it.payload.batch) {
                 const rItem = repackData.find(r => r.id === it.payload.batch);
                 if (rItem) {
-                    supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', it.payload.batch).catch(() => {});
+                    await supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', it.payload.batch).catch(() => {});
                 }
             }
-        });
-        const ids = batchItems.map(it => it.payload.id).filter(Boolean);
-        const { error } = await supabaseClient.from('transactions').delete().in('id', ids);
-        if (error) throw error;
+            if (it.payload && it.payload.masterRestore && it.payload.masterRestore.id) {
+                masterRestoreMap.set(it.payload.masterRestore.id, it.payload.masterRestore.stock_qty);
+            }
+        }
+        if (masterRestoreMap.size > 0) {
+            await Promise.all(Array.from(masterRestoreMap.entries()).map(([id, qty]) =>
+                supabaseClient.from('master').update({ stock_qty: qty }).eq('id', id)
+            ));
+        }
+        const ids = batchItems.map(it => it.payload.id).filter(id => id && !String(id).startsWith('trx_'));
+        if (ids.length > 0) {
+            const { error } = await supabaseClient.from('transactions').delete().in('id', ids);
+            if (error) throw error;
+        }
+        for (const it of batchItems) {
+            if (it.payload && it.payload.invSync) await syncDailyInvoiceCloud(it.payload.invSync);
+        }
     } else {
         // Tipe lain yang disparate / non-batchable (misal UPDATE_MASTER, UPDATE_INVOICE_PAID, UPDATE_RETURN)
         for (const it of batchItems) {
@@ -2927,6 +3048,15 @@ function scheduleRealtimeUIRefresh(options = {}) {
         if (options.returns && typeof renderReturnList === 'function') {
             renderReturnList();
         }
+        if (options.agents && typeof renderAgents === 'function') {
+            renderAgents();
+        }
+        if (options.agents && typeof renderPurchaseOrders === 'function') {
+            renderPurchaseOrders();
+        }
+        if (options.jastip && typeof renderJastip === 'function') {
+            renderJastip();
+        }
     }, 160);
 }
 
@@ -2965,6 +3095,22 @@ function initSupabaseRealtimeSync() {
             // 6. Retur Barang
             .on('postgres_changes', { event: '*', schema: 'public', table: 'returns' }, (payload) => {
                 _handleRealtimeReturns(payload);
+            })
+            // 7. Beban Operasional, Agen, Jastip, Purchase Order & Cicilan Invoice
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, (payload) => {
+                if (currentRole === 'super_admin' && typeof expenseData !== 'undefined') _handleRealtimeGenericList(expenseData, payload, { dashboard: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'agents' }, (payload) => {
+                if (typeof agentData !== 'undefined') _handleRealtimeGenericList(agentData, payload, { dropdowns: true, agents: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'jastip_orders' }, (payload) => {
+                if (typeof jastipData !== 'undefined') _handleRealtimeGenericList(jastipData, payload, { jastip: true, dashboard: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'purchase_orders' }, (payload) => {
+                if (typeof purchaseOrderData !== 'undefined') _handleRealtimeGenericList(purchaseOrderData, payload, { agents: true });
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'invoice_payments' }, (payload) => {
+                if (typeof invoicePaymentsData !== 'undefined') _handleRealtimeGenericList(invoicePaymentsData, payload, { invoices: true, dashboard: true });
             })
             .subscribe((status) => {
                 if (status === 'SUBSCRIBED') {
@@ -3230,6 +3376,33 @@ function _handleRealtimeReturns(payload) {
         returnData = returnData.filter(item => String(item.id) !== String(payload.old.id));
         saveCacheToLocal();
         scheduleRealtimeUIRefresh({ returns: true });
+    }
+}
+
+function _handleRealtimeGenericList(listRef, payload, refreshOpts) {
+    if (!Array.isArray(listRef)) return;
+    if (payload.eventType === 'INSERT') {
+        const item = payload.new;
+        if (!listRef.some(x => String(x.id) === String(item.id))) {
+            listRef.unshift(item);
+            saveCacheToLocal();
+            scheduleRealtimeUIRefresh(refreshOpts);
+        }
+    } else if (payload.eventType === 'UPDATE') {
+        const item = payload.new;
+        const idx = listRef.findIndex(x => String(x.id) === String(item.id));
+        if (idx !== -1) {
+            listRef[idx] = { ...listRef[idx], ...item };
+            saveCacheToLocal();
+            scheduleRealtimeUIRefresh(refreshOpts);
+        }
+    } else if (payload.eventType === 'DELETE') {
+        const idx = listRef.findIndex(x => String(x.id) === String(payload.old.id));
+        if (idx !== -1) {
+            listRef.splice(idx, 1);
+            saveCacheToLocal();
+            scheduleRealtimeUIRefresh(refreshOpts);
+        }
     }
 }
 
@@ -3697,6 +3870,11 @@ async function startScannerCamera() {
     stopScannerMediaStream();
 
     try {
+        if (!('BarcodeDetector' in window)) {
+            if (statusEl) statusEl.innerText = "Pemindai kamera otomatis belum didukung di browser ini (Safari/iOS). Ketik kode barcode di bawah:";
+            document.getElementById('scanner-manual-code')?.focus();
+            return;
+        }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             if (statusEl) statusEl.innerText = "Kamera tidak didukung oleh browser ini. Gunakan input manual di bawah.";
             return;
@@ -3943,20 +4121,11 @@ document.getElementById('login-form').addEventListener('submit', async function(
         console.warn("Supabase auth verification error:", err);
     }
 
-    // 2. Fallback offline: jika sedang offline, periksa cache pengguna lokal
-    if (!userInfo && userData && userData.length > 0) {
-        const localUser = userData.find(usr => usr.username && usr.username.toLowerCase() === u.toLowerCase());
-        if (localUser) {
-            const isMatchHashed = localUser.password === hashedInput;
-            const isMatchPlain = localUser.password === p;
-            if (isMatchHashed || isMatchPlain) {
-                userInfo = localUser;
-            }
-        }
-    }
-        
     if (!userInfo) {
-        showNotification("Gagal", "Username atau Password salah.", "error");
+        const msg = !navigator.onLine
+            ? "Sedang offline. Koneksi internet diperlukan untuk login baru."
+            : "Username atau Password salah.";
+        showNotification("Gagal", msg, "error");
         document.getElementById('login-password').value = '';
         return;
     }
@@ -4167,12 +4336,44 @@ async function handleResetPassword(e) {
     }
 
     try {
-        const { data, error } = await supabaseClient.auth.updateUser({
-            password: newPass
-        });
+        let updatedOk = false;
+        let authErrMsg = '';
+        if (supabaseClient?.auth && typeof supabaseClient.auth.getSession === 'function') {
+            try {
+                const { data: sessData } = await supabaseClient.auth.getSession();
+                if (sessData && sessData.session) {
+                    const { error } = await supabaseClient.auth.updateUser({ password: newPass });
+                    if (error) authErrMsg = error.message;
+                    else updatedOk = true;
+                }
+            } catch (authEx) {}
+        }
 
-        if (error) {
-            showNotification("Gagal Reset Password", error.message || "Gagal memperbarui kata sandi.", "error");
+        // Hybrid Custom Users Fallback: jika tidak memakai sesi Supabase Auth JWT
+        if (!updatedOk && currentUser) {
+            const hashedNew = await hashPassword(newPass);
+            let rpcUpdated = false;
+            try {
+                const { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('admin_reset_user_password', {
+                    p_admin_username: currentRole === 'super_admin' ? currentUser : 'admin',
+                    p_target_id: (userData.find(u => u.username === currentUser) || {}).id || 0,
+                    p_new_password_hash: hashedNew,
+                    p_new_raw_password: newPass
+                });
+                if (currentRole === 'super_admin' && !rpcErr && rpcRes && rpcRes.success) rpcUpdated = true;
+            } catch (e) {}
+
+            if (!rpcUpdated) {
+                const { error: directErr } = await supabaseClient.from('users').update({ password: hashedNew }).eq('username', currentUser);
+                if (directErr) authErrMsg = directErr.message;
+                else updatedOk = true;
+            } else {
+                updatedOk = true;
+            }
+        }
+
+        if (!updatedOk) {
+            showNotification("Gagal Reset Password", authErrMsg || "Sesi pemulihan tidak aktif. Minta Super Admin mereset sandi melalui tab Pengguna.", "error");
             return;
         }
 
@@ -4331,7 +4532,7 @@ async function loadDataFromCloud() {
                 .then(r => (!r.error ? r : supabaseClient.from('repack').select('id, date, name, sell_target, initial_qty, remaining_qty').order('id', { ascending: false }))))
             .catch(() => supabaseClient.from('repack').select('*'));
 
-        const [resAgent, resMaster, resCust, resRepack, resTrx, resExp, resUsers, resInv, resHistory, resReturns, resJastip] = await Promise.all([
+        const [resAgent, resMaster, resCust, resRepack, resTrx, resExp, resUsers, resInv, resHistory, resReturns, resJastip, resMovements, resPOs, resInvPayments, resMasterBatches] = await Promise.all([
             supabaseClient.from('agents').select('*').order('name', { ascending: true }),
             masterQuery,
             supabaseClient.from('customers').select('*').order('name', { ascending: true }),
@@ -4342,7 +4543,11 @@ async function loadDataFromCloud() {
             supabaseClient.from('invoices').select('*').order('date', { ascending: false }),
             isSuperAdmin ? supabaseClient.from('price_history').select('*').order('id', { ascending: false }).catch(() => supabaseClient.from('price_history').select('*')) : Promise.resolve({ data: [] }),
             supabaseClient.from('returns').select('*').order('date', { ascending: false }).catch(() => ({ data: null })),
-            supabaseClient.from('jastip_orders').select('*').order('created_at', { ascending: false }).catch(() => ({ data: null }))
+            supabaseClient.from('jastip_orders').select('*').order('created_at', { ascending: false }).catch(() => ({ data: null })),
+            supabaseClient.from('stock_movements').select('*').order('id', { ascending: false }).limit(500).catch(() => ({ data: null })),
+            supabaseClient.from('purchase_orders').select('*').order('date', { ascending: false }).catch(() => ({ data: null })),
+            supabaseClient.from('invoice_payments').select('*').order('id', { ascending: false }).catch(() => ({ data: null })),
+            supabaseClient.from('master_batches').select('*').order('expiry_date', { ascending: true }).catch(() => ({ data: null }))
         ]);
 
         // Fault-tolerant data assignment:
@@ -4408,6 +4613,18 @@ async function loadDataFromCloud() {
         }
         if (resInv && !resInv.error && Array.isArray(resInv.data)) {
             invoiceData = resInv.data;
+        }
+        if (resMovements && !resMovements.error && Array.isArray(resMovements.data)) {
+            stockMovementsData = resMovements.data;
+        }
+        if (resPOs && !resPOs.error && Array.isArray(resPOs.data)) {
+            purchaseOrderData = resPOs.data;
+        }
+        if (resInvPayments && !resInvPayments.error && Array.isArray(resInvPayments.data)) {
+            invoicePaymentsData = resInvPayments.data;
+        }
+        if (resMasterBatches && !resMasterBatches.error && Array.isArray(resMasterBatches.data)) {
+            masterBatchesData = resMasterBatches.data;
         }
         if (isSuperAdmin && resHistory && !resHistory.error && Array.isArray(resHistory.data)) {
             priceHistoryData = resHistory.data;
@@ -4551,7 +4768,8 @@ async function fetchServerPaginatedTransactions({ page = 1, pageSize = 25, month
             p_month_key: monthKey && monthKey !== 'all' ? monthKey : null,
             p_page: safePage,
             p_page_size: safePageSize,
-            p_search: search ? search.trim() : null
+            p_search: search ? search.trim() : null,
+            p_role: currentRole || 'view'
         });
 
         if (!rpcErr && rpcRes && rpcRes.success) {
@@ -4784,7 +5002,7 @@ function confirmDeleteAgent(id) {
 }
 
 function updateAgentDropdowns() {
-    const selects = ['m-source', 't-source', 'edit-m-source'];
+    const selects = ['m-source', 't-source', 'edit-m-source', 'po-agent'];
     selects.forEach(selId => {
         const el = document.getElementById(selId);
         if(el) {
@@ -4798,6 +5016,8 @@ function updateAgentDropdowns() {
             el.value = currentVal;
         }
     });
+    populatePurchaseProductDropdown();
+    renderPurchaseOrders();
 }
 
 document.getElementById('agent-form')?.addEventListener('submit', async function(e) {
@@ -4828,6 +5048,197 @@ document.getElementById('agent-form')?.addEventListener('submit', async function
     });
 });
 
+// ======================= PEMBELIAN SUPPLIER (PO) & HUTANG AGEN ======================= //
+function populatePurchaseProductDropdown() {
+    const sel = document.getElementById('po-product');
+    if (!sel || typeof masterData === 'undefined') return;
+    const prev = sel.value;
+    sel.innerHTML = `<option value="" disabled selected>Pilih Produk Master</option>` +
+        (masterData || []).map(m => `<option value="${m.id}">${escapeHtml(m.name)} (${escapeHtml(m.source || '-')}) • Stok: ${m.stock_qty ?? 0}</option>`).join('');
+    if (prev) sel.value = prev;
+}
+
+function onPurchaseProductChange() {
+    const sel = document.getElementById('po-product');
+    const buyInp = document.getElementById('po-buy');
+    const agSel = document.getElementById('po-agent');
+    if (!sel || typeof masterData === 'undefined') return;
+    const m = masterData.find(x => Number(x.id) === Number(sel.value));
+    if (!m) return;
+    if (buyInp && currentRole === 'super_admin' && Number(m.buy) > 0) {
+        buyInp.value = Number(m.buy).toLocaleString('id-ID');
+    }
+    if (agSel && m.source) agSel.value = m.source;
+}
+
+function renderPurchaseOrders() {
+    const tbody = document.getElementById('po-table-body');
+    const debtEl = document.getElementById('po-total-debt');
+    const list = typeof purchaseOrderData !== 'undefined' && Array.isArray(purchaseOrderData) ? purchaseOrderData : [];
+    const totalDebt = list.filter(po => po.status !== 'Lunas').reduce((s, po) => s + (Number(po.total_cost) || 0), 0);
+    if (debtEl) debtEl.innerText = 'Rp ' + totalDebt.toLocaleString('id-ID');
+    if (!tbody) return;
+
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="p-4 text-center opacity-60">Belum ada catatan pembelian / restock dari agen.</td></tr>`;
+        return;
+    }
+
+    const canEdit = typeof canManageMasterProducts === 'function' ? canManageMasterProducts() : (currentRole === 'super_admin' || currentRole === 'admin_gudang');
+    const isSuperAdmin = currentRole === 'super_admin';
+    tbody.innerHTML = list.map(po => {
+        const isPaid = po.status === 'Lunas';
+        const statusBadge = isPaid
+            ? `<span class="badge-soft-good text-[10px]">Lunas</span>`
+            : `<span class="badge-soft-bad text-[10px]">Tempo Agen${po.due_date ? ' • JT ' + escapeHtml(po.due_date) : ''}</span>`;
+        const costText = isSuperAdmin ? `Rp ${(Number(po.total_cost) || 0).toLocaleString('id-ID')}` : `<span class="opacity-40 italic">-</span>`;
+        const payBtn = (!isPaid && canEdit)
+            ? `<button onclick="markPurchaseOrderPaid('${po.id}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded text-[11px] font-bold mr-1">Lunasi</button>` : '';
+        const delBtn = isSuperAdmin
+            ? `<button onclick="confirmDeletePurchaseOrder('${po.id}')" class="bg-rose-600 hover:bg-rose-700 text-white px-2 py-1 rounded text-[11px] font-bold"><i class="fa-solid fa-trash"></i></button>` : '';
+        return `
+            <tr class="hover:bg-slate-50/50">
+                <td class="p-2.5 border border-inherit font-mono text-[11px] font-bold text-indigo-500">${escapeHtml(po.po_number)}<span class="block text-[10px] opacity-60">${escapeHtml(po.date)}</span></td>
+                <td class="p-2.5 border border-inherit font-semibold">${escapeHtml(po.agent_name)}</td>
+                <td class="p-2.5 border border-inherit">${escapeHtml(po.item_name)}</td>
+                <td class="p-2.5 border border-inherit text-center font-mono font-bold text-emerald-600">+${po.qty}</td>
+                <td class="p-2.5 border border-inherit font-mono font-semibold">${costText}</td>
+                <td class="p-2.5 border border-inherit">${statusBadge}</td>
+                <td class="p-2.5 border border-inherit text-center">${payBtn}${delBtn || (payBtn ? '' : '-')}</td>
+            </tr>`;
+    }).join('');
+}
+
+async function markPurchaseOrderPaid(poId) {
+    if (typeof canManageMasterProducts === 'function' ? !canManageMasterProducts() : currentRole === 'view') {
+        return showNotification("Akses Ditolak", "Tidak diizinkan mengubah status hutang agen.", "error");
+    }
+    const po = (purchaseOrderData || []).find(p => String(p.id) === String(poId));
+    if (!po) return;
+    po.status = 'Lunas';
+    saveCacheToLocal();
+    renderPurchaseOrders();
+    logAuditActivity('PO_PAID', po.po_number, `Melunasi hutang pembelian ke ${po.agent_name} sebesar Rp ${(Number(po.total_cost) || 0).toLocaleString('id-ID')}`);
+    showNotification("Sukses", `PO ${po.po_number} ditandai Lunas!`, "success");
+    dispatchMutation(
+        { type: 'UPDATE_PURCHASE_ORDER', payload: { data: { id: po.id, status: 'Lunas' } } },
+        async () => {
+            if (!String(po.id).startsWith('po_')) {
+                await supabaseClient.from('purchase_orders').update({ status: 'Lunas' }).eq('id', po.id);
+            }
+        }
+    );
+}
+
+function confirmDeletePurchaseOrder(poId) {
+    if (currentRole !== 'super_admin') return showNotification("Akses Ditolak", "Hanya Super Admin.", "error");
+    showConfirmModal("Hapus Catatan PO", "Hapus riwayat PO ini? (Stok Master saat ini tidak dikurangi otomatis.)", async () => {
+        const idx = purchaseOrderData.findIndex(p => String(p.id) === String(poId));
+        if (idx !== -1) purchaseOrderData.splice(idx, 1);
+        saveCacheToLocal();
+        renderPurchaseOrders();
+        showNotification("Sukses", "Catatan PO dihapus.", "success");
+        dispatchMutation(
+            { type: 'DELETE_PURCHASE_ORDER', payload: { id: poId } },
+            async () => {
+                if (!String(poId).startsWith('po_')) await supabaseClient.from('purchase_orders').delete().eq('id', poId);
+            }
+        );
+    });
+}
+
+document.getElementById('po-form')?.addEventListener('submit', async function(e) {
+    e.preventDefault();
+    const canEdit = typeof canManageMasterProducts === 'function' ? canManageMasterProducts() : (currentRole === 'super_admin' || currentRole === 'admin_gudang');
+    if (!canEdit) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan mencatat restock PO.", "error");
+
+    const date = document.getElementById('po-date')?.value || getLocalDateStr();
+    const agentName = document.getElementById('po-agent')?.value || '';
+    const masterId = Number(document.getElementById('po-product')?.value);
+    const qty = Math.max(1, parseInt(document.getElementById('po-qty')?.value, 10) || 0);
+    const buyPrice = typeof getCleanNumber === 'function' ? getCleanNumber('po-buy') : 0;
+    const status = document.getElementById('po-status')?.value || 'Lunas';
+    const dueDate = status !== 'Lunas' ? (document.getElementById('po-due-date')?.value || null) : null;
+    const expiryDate = document.getElementById('po-expiry')?.value || null;
+    const notes = document.getElementById('po-notes')?.value.trim() || '-';
+
+    const mItem = masterData.find(m => Number(m.id) === masterId);
+    if (!agentName || !mItem || qty <= 0) {
+        return showNotification("Validasi Gagal", "Pilih agen, produk, dan qty beli yang valid.", "warning");
+    }
+
+    const effBuy = buyPrice > 0 ? buyPrice : (Number(mItem.buy) || 0);
+    const poNumber = `PO-${date.replace(/-/g, '')}-${String(Date.now()).slice(-4)}`;
+    const newPo = {
+        id: 'po_' + Date.now(),
+        po_number: poNumber,
+        date,
+        agent_name: agentName,
+        master_id: mItem.id,
+        item_name: mItem.name,
+        qty,
+        buy_price: effBuy,
+        total_cost: effBuy * qty,
+        status,
+        due_date: dueDate,
+        expiry_date: expiryDate,
+        notes
+    };
+
+    purchaseOrderData.unshift(newPo);
+    mItem.stock_qty = (Number(mItem.stock_qty) || 0) + qty;
+    if (currentRole === 'super_admin' && effBuy > 0) mItem.buy = effBuy;
+
+    if (typeof addMasterBatch === 'function') {
+        addMasterBatch({ masterId: mItem.id, expiryDate, qty, buyPrice: effBuy, batchCode: poNumber, notes });
+    }
+    if (typeof recordStockMovement === 'function') {
+        recordStockMovement({
+            masterId: mItem.id, itemName: mItem.name, deltaQty: qty, afterQty: mItem.stock_qty,
+            type: 'RESTOCK_IN', refNo: poNumber, notes: `Dari ${agentName} (${status})`
+        });
+    }
+
+    saveCacheToLocal();
+    renderPurchaseOrders();
+    if (typeof renderMaster === 'function') renderMaster();
+    if (typeof renderDropdowns === 'function') renderDropdowns();
+    this.reset();
+    if (document.getElementById('po-date')) document.getElementById('po-date').value = getLocalDateStr();
+    logAuditActivity('PO_CREATE', poNumber, `Restock ${qty}x ${mItem.name} dari ${agentName} (${status})`);
+    showNotification("Sukses", `Restock ${qty} pcs ${mItem.name} berhasil masuk ke stok!`, "success");
+
+    const cloudPo = {
+        po_number: newPo.po_number, date, agent_name: agentName, master_id: mItem.id,
+        item_name: mItem.name, qty, buy_price: effBuy, total_cost: newPo.total_cost,
+        status, due_date: dueDate, expiry_date: expiryDate, notes
+    };
+    dispatchMutation({ type: 'INSERT_PURCHASE_ORDER', payload: { data: cloudPo } }, async () => {
+        try {
+            const { data } = await supabaseClient.from('purchase_orders').insert([cloudPo]).select();
+            if (data && data[0]) { newPo.id = data[0].id; saveCacheToLocal(); }
+        } catch (err) {}
+    });
+    dispatchMutation(
+        { type: 'UPDATE_MASTER', payload: { id: mItem.id, updates: { stock_qty: mItem.stock_qty }, deltaQty: qty } },
+        async () => {
+            if (typeof syncMasterStockDeltaCloud === 'function') {
+                await syncMasterStockDeltaCloud(mItem.id, qty, mItem.stock_qty);
+            } else {
+                await supabaseClient.from('master').update({ stock_qty: mItem.stock_qty }).eq('id', mItem.id);
+            }
+        }
+    );
+});
+
+if (typeof window !== 'undefined') {
+    window.populatePurchaseProductDropdown = populatePurchaseProductDropdown;
+    window.onPurchaseProductChange = onPurchaseProductChange;
+    window.renderPurchaseOrders = renderPurchaseOrders;
+    window.markPurchaseOrderPaid = markPurchaseOrderPaid;
+    window.confirmDeletePurchaseOrder = confirmDeletePurchaseOrder;
+}
+
 
 // --- [MODULE: 08-users.js] ---
 // ======================= 5. MANAJEMEN USER & BACKUP/RESTORE ======================= //
@@ -4835,7 +5246,11 @@ async function renderUsers() {
     const tbody = document.getElementById('user-table-body');
     if(!tbody) return;
     const rows = userData.map((u) => {
-        const deleteBtn = u.username === 'admin' ? `<span class="text-xs opacity-40 font-semibold text-indigo-500">Utama</span>` : `<button onclick="confirmDeleteUser(${u.id})" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold"><i class="fa-solid fa-trash mr-1"></i> Hapus</button>`;
+        const safeUserParam = escapeHtml(u.username || '').replace(/'/g, "\\'");
+        const resetBtn = `<button onclick="openAdminResetPasswordModal(${u.id}, '${safeUserParam}')" class="bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold mr-1" title="Reset Password Akun"><i class="fa-solid fa-key mr-1"></i> Reset Sandi</button>`;
+        const deleteBtn = u.username === 'admin'
+            ? `${resetBtn}<span class="text-xs opacity-40 font-semibold text-indigo-500 ml-1">Utama</span>`
+            : `${resetBtn}<button onclick="confirmDeleteUser(${u.id})" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold"><i class="fa-solid fa-trash mr-1"></i> Hapus</button>`;
         
         let roleBadge = `<span class="px-2 py-0.5 rounded text-[11px] font-medium border theme-input text-slate-600 dark:text-slate-400">Viewer</span>`;
         if (u.role === 'super_admin') {
@@ -4957,6 +5372,10 @@ function backupDataJSON() {
         priceHistoryData: (typeof priceHistoryData !== 'undefined' && Array.isArray(priceHistoryData)) ? priceHistoryData : [],
         returnData: typeof returnData !== 'undefined' ? returnData : [],
         jastipData: jData,
+        stockMovementsData: typeof stockMovementsData !== 'undefined' ? stockMovementsData : [],
+        purchaseOrderData: typeof purchaseOrderData !== 'undefined' ? purchaseOrderData : [],
+        invoicePaymentsData: typeof invoicePaymentsData !== 'undefined' ? invoicePaymentsData : [],
+        masterBatchesData: typeof masterBatchesData !== 'undefined' ? masterBatchesData : [],
         auditLogData: typeof auditLogData !== 'undefined' ? auditLogData : []
     };
 
@@ -5340,7 +5759,58 @@ function renderAutoSyncStatusUI() {
     `;
 }
 
+function openAdminResetPasswordModal(userId, username) {
+    if (currentRole !== 'super_admin') return showNotification("Akses Ditolak", "Hanya Super Admin yang berhak mereset password.", "error");
+    const idEl = document.getElementById('admin-reset-uid');
+    const nameEl = document.getElementById('admin-reset-username');
+    const passEl = document.getElementById('admin-reset-newpass');
+    if (idEl) idEl.value = String(userId);
+    if (nameEl) nameEl.innerText = username || `User #${userId}`;
+    if (passEl) passEl.value = '';
+    openModalById('modal-admin-reset-password');
+    if (passEl) setTimeout(() => passEl.focus(), 100);
+}
+
+function closeAdminResetPasswordModal() {
+    closeModalById('modal-admin-reset-password');
+}
+
+async function submitAdminResetPassword(e) {
+    if (e) e.preventDefault();
+    if (currentRole !== 'super_admin') return showNotification("Akses Ditolak", "Hanya Super Admin.", "error");
+    const uid = Number(document.getElementById('admin-reset-uid')?.value);
+    const uname = document.getElementById('admin-reset-username')?.innerText || '';
+    const newPass = document.getElementById('admin-reset-newpass')?.value.trim() || '';
+    if (!uid || newPass.length < 6) {
+        return showNotification("Validasi Gagal", "Password baru minimal 6 karakter.", "warning");
+    }
+
+    const hashed = await hashPassword(newPass);
+    let done = false;
+    try {
+        const { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('admin_reset_user_password', {
+            p_admin_username: currentUser || 'admin',
+            p_target_id: uid,
+            p_new_password_hash: hashed,
+            p_new_raw_password: newPass
+        });
+        if (!rpcErr && rpcRes && rpcRes.success) done = true;
+    } catch (err) {}
+
+    if (!done) {
+        const { error } = await supabaseClient.from('users').update({ password: hashed }).eq('id', uid);
+        if (error) return showNotification("Gagal", error.message, "error");
+    }
+
+    logAuditActivity('USER_PASSWORD_RESET', uname, `Super Admin mereset kata sandi akun ${uname}`);
+    closeAdminResetPasswordModal();
+    showNotification("Sukses", `Kata sandi untuk ${uname} berhasil direset!`, "success");
+}
+
 if (typeof window !== 'undefined') {
+    window.openAdminResetPasswordModal = openAdminResetPasswordModal;
+    window.closeAdminResetPasswordModal = closeAdminResetPasswordModal;
+    window.submitAdminResetPassword = submitAdminResetPassword;
     window.backupDataJSON = backupDataJSON;
     window.restoreDataJSON = restoreDataJSON;
     window.exportTransactionsCSV = exportTransactionsCSV;
@@ -5434,7 +5904,8 @@ async function renderMaster(customList) {
     const tbody = document.getElementById('master-table-body');
     if(!tbody) return;
     const listToRender = Array.isArray(customList) ? customList : masterData;
-    const canEdit = currentRole === 'super_admin';
+    const isSuperAdmin = currentRole === 'super_admin';
+    const canEdit = isSuperAdmin || currentRole === 'admin_gudang';
     if (listToRender.length === 0) {
         tbody.innerHTML = `<tr><td colspan="6" class="p-8 text-center text-slate-400 dark:text-slate-500 italic"><i class="fa-solid fa-magnifying-glass mr-2"></i>Tidak ada produk yang cocok dengan pencarian</td></tr>`;
         return;
@@ -5449,7 +5920,7 @@ async function renderMaster(customList) {
         `;
 
         let buyPrice = Number(m.buy) || 0;
-        if (buyPrice <= 0 && typeof getCanonicalMasterPrice === 'function') {
+        if (buyPrice <= 0 && isSuperAdmin && typeof getCanonicalMasterPrice === 'function') {
             const c = getCanonicalMasterPrice(m.name);
             if (c && c.buy > 0) {
                 buyPrice = c.buy;
@@ -5458,10 +5929,10 @@ async function renderMaster(customList) {
             }
         }
         const sellPrice = Number(m.sell) || 0;
-        const buyPriceDisplay = canEdit ? `Rp ${buyPrice.toLocaleString('id-ID')}` : `<span class="opacity-40 italic">-</span>`;
+        const buyPriceDisplay = isSuperAdmin ? `Rp ${buyPrice.toLocaleString('id-ID')}` : `<span class="opacity-40 italic">-</span>`;
 
         let markupDisplay = `<span class="opacity-40 italic">-</span>`;
-        if (canEdit) {
+        if (isSuperAdmin) {
             const diffProfit = sellPrice - buyPrice;
             const markupPct = buyPrice > 0 ? ((diffProfit / buyPrice) * 100) : 0;
             if (diffProfit > 0) {
@@ -5573,9 +6044,13 @@ function closeEditMasterModal() {
     closeModalById('edit-master-modal');
 }
 
+function canManageMasterProducts() {
+    return currentRole === 'super_admin' || currentRole === 'admin_gudang';
+}
+
 document.getElementById('edit-master-form')?.addEventListener('submit', async function(e) {
     e.preventDefault();
-    if(currentRole === 'view') return showNotification("Akses Ditolak", "Akun view tidak diizinkan.", "error");
+    if(!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan.", "error");
 
     const id = parseInt(document.getElementById('edit-m-id').value);
     const newName = document.getElementById('edit-m-name').value.trim();
@@ -5611,10 +6086,22 @@ document.getElementById('edit-master-form')?.addEventListener('submit', async fu
     }
 
     oldItem.name = newName;
+    const prevStockQty = Number(oldItem.stock_qty) || 0;
     oldItem.source = newSource;
     oldItem.buy = newBuy;
     oldItem.sell = newSell;
     oldItem.stock_qty = newStock;
+    if (prevStockQty !== newStock && typeof recordStockMovement === 'function') {
+        recordStockMovement({
+            masterId: id,
+            itemName: newName,
+            deltaQty: newStock - prevStockQty,
+            afterQty: newStock,
+            type: 'EDIT_MANUAL',
+            refNo: `M-${id}`,
+            notes: `Ubah stok manual ${prevStockQty} -> ${newStock}`
+        });
+    }
     oldItem.barcode = newBarcode;
     oldItem.wholesale_price = newWholesalePrice;
     oldItem.wholesale_min_qty = newWholesaleQty;
@@ -5659,9 +6146,129 @@ document.getElementById('edit-master-form')?.addEventListener('submit', async fu
     });
 });
 
+let _activeHistoryMasterId = null;
+
+function recordStockMovement({ masterId = null, itemName = '-', deltaQty = 0, afterQty = 0, type = 'ADJ', refNo = '-', notes = '-' }) {
+    if (typeof stockMovementsData === 'undefined' || !Array.isArray(stockMovementsData)) return;
+    const entry = {
+        id: 'sm_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        date: typeof getLocalDateStr === 'function' ? getLocalDateStr() : new Date().toISOString().slice(0, 10),
+        master_id: masterId ? Number(masterId) : null,
+        item_name: itemName,
+        movement_type: type,
+        delta_qty: Number(deltaQty) || 0,
+        after_qty: Number(afterQty) || 0,
+        ref_no: refNo || '-',
+        notes: notes || '-',
+        operator: (typeof currentUser !== 'undefined' && currentUser) ? currentUser : 'system'
+    };
+    stockMovementsData.unshift(entry);
+    if (stockMovementsData.length > 500) stockMovementsData.length = 500;
+    if (typeof saveCacheToLocal === 'function') saveCacheToLocal();
+    if (typeof dispatchMutation === 'function') {
+        const cloudRow = {
+            date: entry.date,
+            master_id: entry.master_id,
+            item_name: entry.item_name,
+            movement_type: entry.movement_type,
+            delta_qty: entry.delta_qty,
+            after_qty: entry.after_qty,
+            ref_no: entry.ref_no,
+            notes: entry.notes,
+            operator: entry.operator
+        };
+        dispatchMutation({ type: 'INSERT_STOCK_MOVEMENT', payload: { data: cloudRow } }, async () => {
+            try { await supabaseClient.from('stock_movements').insert([cloudRow]); } catch (e) {}
+        });
+    }
+    return entry;
+}
+
+function addMasterBatch({ masterId, expiryDate = null, qty = 0, buyPrice = 0, batchCode = '', notes = '-' }) {
+    if (!masterId || qty <= 0 || typeof masterBatchesData === 'undefined' || !Array.isArray(masterBatchesData)) return null;
+    const dateStr = (typeof getLocalDateStr === 'function' ? getLocalDateStr() : new Date().toISOString().slice(0, 10)).replace(/-/g, '');
+    const batch = {
+        id: 'mb_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+        master_id: Number(masterId),
+        batch_code: batchCode || `B-${dateStr}-${String(Date.now()).slice(-4)}`,
+        expiry_date: expiryDate || null,
+        initial_qty: Number(qty) || 0,
+        remaining_qty: Number(qty) || 0,
+        buy_price: Number(buyPrice) || 0,
+        notes: notes || '-'
+    };
+    masterBatchesData.push(batch);
+    const mItem = masterData.find(m => Number(m.id) === Number(masterId));
+    if (mItem && expiryDate && (!mItem.expiry_date || expiryDate < mItem.expiry_date)) {
+        mItem.expiry_date = expiryDate;
+    }
+    if (typeof saveCacheToLocal === 'function') saveCacheToLocal();
+    if (typeof dispatchMutation === 'function') {
+        const cloudRow = {
+            master_id: batch.master_id,
+            batch_code: batch.batch_code,
+            expiry_date: batch.expiry_date,
+            initial_qty: batch.initial_qty,
+            remaining_qty: batch.remaining_qty,
+            buy_price: batch.buy_price,
+            notes: batch.notes
+        };
+        dispatchMutation({ type: 'INSERT_MASTER_BATCH', payload: { data: cloudRow } }, async () => {
+            try {
+                const { data } = await supabaseClient.from('master_batches').insert([cloudRow]).select();
+                if (data && data[0]) { batch.id = data[0].id; saveCacheToLocal(); }
+            } catch (e) {}
+        });
+    }
+    return batch;
+}
+
+function consumeMasterBatchesFefo(masterId, qty) {
+    if (!masterId || qty <= 0 || typeof masterBatchesData === 'undefined' || !Array.isArray(masterBatchesData)) return;
+    let remNeed = Number(qty) || 0;
+    const candidates = masterBatchesData
+        .filter(b => Number(b.master_id) === Number(masterId) && Number(b.remaining_qty) > 0)
+        .sort((a, b) => (a.expiry_date || '9999-12-31').localeCompare(b.expiry_date || '9999-12-31'));
+
+    candidates.forEach(b => {
+        if (remNeed <= 0) return;
+        const take = Math.min(Number(b.remaining_qty), remNeed);
+        b.remaining_qty -= take;
+        remNeed -= take;
+        if (b.id && !String(b.id).startsWith('mb_') && typeof dispatchMutation === 'function') {
+            dispatchMutation(
+                { type: 'UPDATE_MASTER_BATCH', payload: { data: { id: b.id, remaining_qty: b.remaining_qty } } },
+                async () => { try { await supabaseClient.from('master_batches').update({ remaining_qty: b.remaining_qty }).eq('id', b.id); } catch (e) {} }
+            );
+        }
+    });
+
+    // Update Master nearest active expiry
+    const mItem = masterData.find(m => Number(m.id) === Number(masterId));
+    const nextActive = masterBatchesData
+        .filter(b => Number(b.master_id) === Number(masterId) && Number(b.remaining_qty) > 0 && b.expiry_date)
+        .sort((a, b) => a.expiry_date.localeCompare(b.expiry_date))[0];
+    if (mItem && nextActive) mItem.expiry_date = nextActive.expiry_date;
+}
+
+function switchHistoryModalTab(tabKey = 'price') {
+    ['price', 'stock', 'batches'].forEach(k => {
+        const btn = document.getElementById(`hist-tab-${k}`);
+        const pane = document.getElementById(`hist-pane-${k}`);
+        const isActive = k === tabKey;
+        if (btn) {
+            btn.className = isActive
+                ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 text-white shadow-sm'
+                : 'px-3 py-1.5 rounded-lg text-xs font-semibold theme-input border opacity-80 hover:opacity-100';
+        }
+        if (pane) pane.classList.toggle('hidden', !isActive);
+    });
+}
+
 function openHistoryModal(masterId) {
     const item = masterData.find(m => m.id === masterId);
     if(!item) return;
+    _activeHistoryMasterId = masterId;
 
     document.getElementById('history-product-title').innerText = item.name;
     const tbody = document.getElementById('history-table-body');
@@ -5689,7 +6296,131 @@ function openHistoryModal(masterId) {
         tbody.innerHTML = rows;
     }
 
+    // Populate Kartu Stok (stock_movements)
+    const stockBody = document.getElementById('history-stock-body');
+    if (stockBody) {
+        const movs = (typeof stockMovementsData !== 'undefined' ? stockMovementsData : []).filter(
+            sm => Number(sm.master_id) === Number(masterId) || sm.item_name === item.name
+        );
+        stockBody.innerHTML = movs.length === 0
+            ? `<tr><td colspan="5" class="p-4 text-center opacity-60">Belum ada mutasi stok tercatat untuk produk ini.</td></tr>`
+            : movs.map(sm => {
+                const delta = Number(sm.delta_qty) || 0;
+                const dBadge = delta > 0
+                    ? `<span class="font-bold text-emerald-600 dark:text-emerald-400">+${delta}</span>`
+                    : `<span class="font-bold text-rose-600 dark:text-rose-400">${delta}</span>`;
+                return `
+                    <tr class="hover:bg-slate-50/50">
+                        <td class="p-2 border border-inherit font-mono text-[11px]">${escapeHtml(sm.date)}</td>
+                        <td class="p-2 border border-inherit"><span class="px-1.5 py-0.5 rounded text-[10px] font-bold border theme-input">${escapeHtml(sm.movement_type)}</span></td>
+                        <td class="p-2 border border-inherit font-mono text-center">${dBadge}</td>
+                        <td class="p-2 border border-inherit font-mono text-center font-bold">${sm.after_qty}</td>
+                        <td class="p-2 border border-inherit text-[11px] opacity-80">${escapeHtml(sm.ref_no || '-')} • ${escapeHtml(sm.notes || '-')}</td>
+                    </tr>`;
+            }).join('');
+    }
+
+    // Populate Batch FEFO aktif
+    const batchBody = document.getElementById('history-batches-body');
+    if (batchBody) {
+        const batches = (typeof masterBatchesData !== 'undefined' ? masterBatchesData : [])
+            .filter(b => Number(b.master_id) === Number(masterId))
+            .sort((a, b) => (a.expiry_date || '9999-12-31').localeCompare(b.expiry_date || '9999-12-31'));
+        batchBody.innerHTML = batches.length === 0
+            ? `<tr><td colspan="4" class="p-4 text-center opacity-60">Belum ada batch kedaluwarsa terpisah. Gunakan Restock Supplier untuk mencatat batch baru.</td></tr>`
+            : batches.map(b => `
+                <tr class="hover:bg-slate-50/50 ${Number(b.remaining_qty) <= 0 ? 'opacity-50' : ''}">
+                    <td class="p-2 border border-inherit font-mono font-bold text-indigo-500">${escapeHtml(b.batch_code)}</td>
+                    <td class="p-2 border border-inherit font-mono">${escapeHtml(b.expiry_date || 'Tanpa Exp')}</td>
+                    <td class="p-2 border border-inherit text-center font-mono">${b.initial_qty}</td>
+                    <td class="p-2 border border-inherit text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">${b.remaining_qty}</td>
+                </tr>`).join('');
+    }
+
+    switchHistoryModalTab('stock');
     openModalById('history-master-modal');
+}
+
+function openStockOpnameModal() {
+    if (!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan melakukan Stok Opname.", "error");
+    const tbody = document.getElementById('opname-table-body');
+    if (!tbody) return;
+    tbody.innerHTML = (masterData || []).map(m => {
+        const sysQty = Number(m.stock_qty) || 0;
+        return `
+            <tr class="hover:bg-slate-50/50">
+                <td class="p-2 border border-inherit font-semibold">${escapeHtml(m.name)} <span class="text-[10px] opacity-60 block">${escapeHtml(m.source || '')}</span></td>
+                <td class="p-2 border border-inherit text-center font-mono font-bold">${sysQty}</td>
+                <td class="p-2 border border-inherit text-center">
+                    <input type="number" min="0" id="opname-phys-${m.id}" data-sys="${sysQty}" value="${sysQty}" oninput="updateOpnameRowDiff(${m.id})" class="theme-input border rounded-lg px-2 py-1 w-20 text-center font-mono text-xs outline-none">
+                </td>
+                <td id="opname-diff-${m.id}" class="p-2 border border-inherit text-center font-mono text-xs opacity-60">0</td>
+                <td class="p-2 border border-inherit">
+                    <input type="text" id="opname-note-${m.id}" placeholder="Alasan (opsional)" class="theme-input border rounded-lg px-2 py-1 w-full text-xs outline-none">
+                </td>
+            </tr>`;
+    }).join('');
+    openModalById('stock-opname-modal');
+}
+
+function closeStockOpnameModal() {
+    closeModalById('stock-opname-modal');
+}
+
+function updateOpnameRowDiff(masterId) {
+    const inp = document.getElementById(`opname-phys-${masterId}`);
+    const diffEl = document.getElementById(`opname-diff-${masterId}`);
+    if (!inp || !diffEl) return;
+    const sysQty = Number(inp.getAttribute('data-sys')) || 0;
+    const physQty = Math.max(0, parseInt(inp.value, 10) || 0);
+    const diff = physQty - sysQty;
+    diffEl.innerText = diff > 0 ? `+${diff}` : String(diff);
+    diffEl.className = `p-2 border border-inherit text-center font-mono text-xs font-bold ${diff > 0 ? 'text-emerald-600' : diff < 0 ? 'text-rose-600' : 'opacity-60'}`;
+}
+
+async function saveStockOpname() {
+    if (!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang.", "error");
+    const patches = [];
+    (masterData || []).forEach(m => {
+        const inp = document.getElementById(`opname-phys-${m.id}`);
+        if (!inp) return;
+        const sysQty = Number(m.stock_qty) || 0;
+        const physQty = Math.max(0, parseInt(inp.value, 10) || 0);
+        const delta = physQty - sysQty;
+        if (delta !== 0) {
+            const note = document.getElementById(`opname-note-${m.id}`)?.value.trim() || 'Penyesuaian Stok Opname';
+            m.stock_qty = physQty;
+            recordStockMovement({
+                masterId: m.id, itemName: m.name, deltaQty: delta, afterQty: physQty,
+                type: 'OPNAME', refNo: `OPN-${getLocalDateStr()}`, notes: note
+            });
+            patches.push({ id: m.id, name: m.name, deltaQty: delta, stock_qty: physQty });
+        }
+    });
+
+    if (patches.length === 0) {
+        return showNotification("Info", "Tidak ada selisih stok fisik yang berubah.", "info");
+    }
+
+    saveCacheToLocal();
+    renderMaster();
+    renderDropdowns();
+    closeStockOpnameModal();
+    logAuditActivity('STOCK_OPNAME', `${patches.length} Produk`, patches.map(p => `${p.name} (${p.deltaQty > 0 ? '+' : ''}${p.deltaQty})`).join(', '));
+    showNotification("Sukses", `Stok Opname untuk ${patches.length} produk berhasil disimpan!`, "success");
+
+    for (const p of patches) {
+        dispatchMutation(
+            { type: 'UPDATE_MASTER', payload: { id: p.id, updates: { stock_qty: p.stock_qty }, deltaQty: p.deltaQty } },
+            async () => {
+                if (typeof syncMasterStockDeltaCloud === 'function') {
+                    await syncMasterStockDeltaCloud(p.id, p.deltaQty, p.stock_qty);
+                } else {
+                    await supabaseClient.from('master').update({ stock_qty: p.stock_qty }).eq('id', p.id);
+                }
+            }
+        );
+    }
 }
 
 function closeHistoryModal() {
@@ -5697,7 +6428,7 @@ function closeHistoryModal() {
 }
 
 function confirmDeleteMaster(id) {
-    if(currentRole === 'view') return showNotification("Peringatan", "Akun Viewer hanya dapat melihat data dan tidak diizinkan menghapus produk.", "warning");
+    if(!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan menghapus produk.", "warning");
     showConfirmModal("Konfirmasi Hapus", "Apakah Anda yakin ingin menghapus produk master ini?", async () => {
         const idx = masterData.findIndex(m => m.id === id);
         const item = idx !== -1 ? masterData[idx] : null;
@@ -5720,7 +6451,7 @@ function confirmDeleteMaster(id) {
 
 document.getElementById('master-form')?.addEventListener('submit', async function(e) {
     e.preventDefault();
-    if(currentRole === 'view') return showNotification("Peringatan", "Akun Viewer hanya dapat melihat data dan tidak diizinkan menambah produk.", "warning");
+    if(!canManageMasterProducts()) return showNotification("Akses Ditolak", "Hanya Owner atau Admin Gudang yang diizinkan menambah produk.", "warning");
     
     let rawName = document.getElementById('m-name').value.trim();
     let normalizedName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
@@ -5753,6 +6484,18 @@ document.getElementById('master-form')?.addEventListener('submit', async functio
         expiry_date: expiryDate
     };
     masterData.push(tempMaster);
+    if (stockQty > 0) {
+        recordStockMovement({
+            masterId: tempMaster.id,
+            itemName: normalizedName,
+            deltaQty: stockQty,
+            afterQty: stockQty,
+            type: 'INIT_STOCK',
+            refNo: 'MASTER-NEW',
+            notes: 'Stok awal produk master'
+        });
+        if (expiryDate) addMasterBatch({ masterId: tempMaster.id, expiryDate, qty: stockQty, buyPrice: buy, notes: 'Stok awal master' });
+    }
     saveCacheToLocal();
     renderMaster();
     renderDropdowns();
@@ -5796,22 +6539,37 @@ async function renderCustomer() {
     const tbody = document.getElementById('cust-table-body');
     if(!tbody) return;
     const isSuperAdmin = currentRole === 'super_admin';
+    const unpaidByCust = new Map();
+    if (typeof transactionData === 'object' && transactionData !== null) {
+        for (const mk in transactionData) {
+            (transactionData[mk] || []).forEach(t => {
+                if (t && t.customer && t.status !== 'Lunas') {
+                    const prev = unpaidByCust.get(t.customer) || { total: 0, count: 0 };
+                    prev.total += Number(t.totalSell) || 0;
+                    prev.count += 1;
+                    unpaidByCust.set(t.customer, prev);
+                }
+            });
+        }
+    }
+    if (typeof invoiceData !== 'undefined' && Array.isArray(invoiceData)) {
+        invoiceData.forEach(inv => {
+            if (inv && inv.customer_name && inv.status !== 'Lunas' && Number(inv.paid_amount) > 0) {
+                const prev = unpaidByCust.get(inv.customer_name);
+                if (prev) prev.total = Math.max(0, prev.total - Number(inv.paid_amount));
+            }
+        });
+    }
+
     const rows = customerData.map((c) => {
         const action = isSuperAdmin ? `<button onclick="confirmDeleteCustomer(${c.id})" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold"><i class="fa-solid fa-trash mr-1"></i> Hapus</button>` : '-';
         const safeName = escapeHtml(c.name || '');
         const safePhone = escapeHtml(c.phone || '');
         const safeCustParam = encodeURIComponent(c.name || '').replace(/'/g, "%27");
 
-        let unpaidTotal = 0;
-        let unpaidCount = 0;
-        if (typeof transactionData === 'object' && transactionData !== null) {
-            Object.values(transactionData).flat().forEach(t => {
-                if (t && t.customer === c.name && t.status !== 'Lunas') {
-                    unpaidTotal += Number(t.totalSell) || 0;
-                    unpaidCount++;
-                }
-            });
-        }
+        const unpaidInfo = unpaidByCust.get(c.name) || { total: 0, count: 0 };
+        const unpaidTotal = unpaidInfo.total;
+        const unpaidCount = unpaidInfo.count;
 
         let debtStatusHtml = '';
         if (unpaidTotal > 0) {
@@ -5890,7 +6648,7 @@ function sendCustomerDebtReminder(custParam) {
     }
     msg += `Mohon konfirmasi jika sudah melakukan pembayaran/transfer. Terima kasih banyak atas kerjasamanya! 🙏`;
 
-    const cleanPhone = String(cust.phone).replace(/\D/g, '').replace(/^0/, '62');
+    const cleanPhone = normalizeWaPhone(cust.phone, appSettings?.whatsappPhone || '628123456789');
     const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
     window.open(waUrl, '_blank');
 }
@@ -5921,9 +6679,7 @@ document.getElementById('cust-form')?.addEventListener('submit', async function(
     
     let rawCust = document.getElementById('cu-name').value.trim();
     let normCust = rawCust.charAt(0).toUpperCase() + rawCust.slice(1);
-    let rawPhone = typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(document.getElementById('cu-phone').value)
-        : document.getElementById('cu-phone').value.trim().replace(/\D/g, '').replace(/^0/, '62');
+    let rawPhone = normalizeWaPhone(document.getElementById('cu-phone').value);
 
     const tempCust = { id: Date.now(), name: normCust, phone: rawPhone };
     customerData.push(tempCust);
@@ -6412,7 +7168,7 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
         itemName = rItem.name;
         // Optimistic pengurangan stok repack di memori
         rItem.remaining_qty -= qty;
-        repackUpdateInfo = { batchId: batchId, newRemainingQty: rItem.remaining_qty };
+        repackUpdateInfo = { batchId: batchId, deductQty: qty, newRemainingQty: rItem.remaining_qty };
     } else {
         if(!pVal) return showNotification("Peringatan", "Pilih produk master terlebih dahulu.", "warning");
         const mId = parseInt(pVal.split('|')[1]);
@@ -6422,11 +7178,12 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
             return showNotification("Peringatan", `Stok produk ${mItem.name} tidak mencukupi (Tersisa: ${Math.max(0, mItem.stock_qty)} pcs).`, "warning");
         }
         itemName = mItem.name;
-        // Optimistic pengurangan stok master
+        // Optimistic pengurangan stok master + FEFO batch
         if(mItem.stock_qty !== undefined) {
             mItem.stock_qty = Math.max(0, mItem.stock_qty - qty);
-            masterUpdateInfo = { id: mItem.id, newStockQty: mItem.stock_qty };
+            masterUpdateInfo = { id: mItem.id, deltaQty: -qty, newStockQty: mItem.stock_qty, itemName: mItem.name };
         }
+        if (typeof consumeMasterBatchesFefo === 'function') consumeMasterBatchesFefo(mItem.id, qty);
     }
 
     // Lock submission & tampilkan feedback visual
@@ -6528,6 +7285,17 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
         // 1. Optimistic in-memory update
         if(!transactionData[monthKey]) transactionData[monthKey] = [];
         transactionData[monthKey].push(newTrxData);
+        if (masterUpdateInfo && typeof recordStockMovement === 'function') {
+            recordStockMovement({
+                masterId: masterUpdateInfo.id,
+                itemName,
+                deltaQty: masterUpdateInfo.deltaQty,
+                afterQty: masterUpdateInfo.newStockQty,
+                type: 'SALE',
+                refNo: invNumber,
+                notes: `Penjualan ke ${customer}`
+            });
+        }
         saveCacheToLocal();
 
         // 2. Render UI instan
@@ -6597,7 +7365,8 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
                         newTrxData.id = rpcRes.trx_id;
                         if (rpcRes.inv_id && targetInv) targetInv.id = rpcRes.inv_id;
                         if (masterUpdateInfo) {
-                            await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
+                            if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterUpdateInfo.id, masterUpdateInfo.deltaQty, masterUpdateInfo.newStockQty);
+                            else await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
                         }
                         atomicSuccess = true;
                     }
@@ -6608,10 +7377,12 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
 
             if (!atomicSuccess) {
                 if(repackUpdateInfo) {
-                    await supabaseClient.from('repack').update({ remaining_qty: repackUpdateInfo.newRemainingQty }).eq('id', repackUpdateInfo.batchId);
+                    if (typeof syncRepackStockDeltaCloud === 'function') await syncRepackStockDeltaCloud(repackUpdateInfo.batchId, -(Number(repackUpdateInfo.deductQty) || 0), repackUpdateInfo.newRemainingQty);
+                    else await supabaseClient.from('repack').update({ remaining_qty: repackUpdateInfo.newRemainingQty }).eq('id', repackUpdateInfo.batchId);
                 }
                 if(masterUpdateInfo) {
-                    await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
+                    if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterUpdateInfo.id, masterUpdateInfo.deltaQty, masterUpdateInfo.newStockQty);
+                    else await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
                 }
                 const { data: trxRes, error: trxErr } = await supabaseClient.from('transactions').insert([dbTrxPayload]).select();
                 if(trxErr) throw trxErr;
@@ -6688,6 +7459,13 @@ function _parseIsoDateUtcMs(dateStr) {
     return isNaN(parsed) ? 0 : parsed;
 }
 
+function getInvoiceRemainingAmount(inv) {
+    if (!inv || inv.status === 'Lunas') return 0;
+    const total = Number(inv.total_amount) || 0;
+    const paid = Number(inv.paid_amount) || 0;
+    return Math.max(0, total - paid);
+}
+
 function getInvoiceAgingInfo(inv) {
     if (!inv) return { days: 0, category: 'paid', label: 'Lunas', colorClass: 'text-emerald-500 bg-emerald-500/15 border-emerald-500/30' };
     
@@ -6758,19 +7536,22 @@ function calculateInvoiceAgingStats() {
 
     invoiceData.forEach(inv => {
         const amt = Number(inv.total_amount) || 0;
+        const paidAmt = Number(inv.paid_amount) || 0;
+        const remAmt = getInvoiceRemainingAmount(inv);
         if (inv.status === 'Lunas') {
             counts['paid'] += 1;
             amounts['paid'] += amt;
         } else {
             countUnpaid += 1;
-            totalUnpaid += amt;
+            totalUnpaid += remAmt;
             counts['unpaid'] += 1;
-            amounts['total'] += amt;
+            amounts['total'] += remAmt;
+            if (paidAmt > 0) amounts['paid'] += Math.min(paidAmt, amt);
 
             const info = getInvoiceAgingInfo(inv);
             if (counts[info.category] !== undefined) {
                 counts[info.category] += 1;
-                amounts[info.category] += amt;
+                amounts[info.category] += remAmt;
             }
         }
     });
@@ -7064,7 +7845,7 @@ function renderInvoiceMonthTabs() {
 
         const totalBilled = monthInvoices.reduce((sum, inv) => sum + (Number(inv.total_amount) || 0), 0);
         const unpaidList = monthInvoices.filter(inv => inv.status !== 'Lunas');
-        const totalUnpaid = unpaidList.reduce((sum, inv) => sum + (Number(inv.total_amount) || 0), 0);
+        const totalUnpaid = unpaidList.reduce((sum, inv) => sum + getInvoiceRemainingAmount(inv), 0);
 
         summaryBadge.innerHTML = `
             <span class="opacity-70"><i class="fa-solid fa-calculator text-indigo-500 mr-1"></i> Rekap ${activeInvoiceMonthSheet === 'all' ? 'Semua' : activeInvoiceMonthSheet}:</span>
@@ -7265,14 +8046,21 @@ async function renderInvoicesTable() {
         const safeInvNum = escapeHtml(inv.invoice_number);
         const safeCustName = escapeHtml(inv.customer_name);
         const safeDate = escapeHtml(inv.date);
+        const totalAmt = Number(inv.total_amount) || 0;
+        const paidAmt = inv.status === 'Lunas' ? totalAmt : (Number(inv.paid_amount) || 0);
+        const remAmt = getInvoiceRemainingAmount(inv);
+        const isPartial = inv.status !== 'Lunas' && paidAmt > 0;
 
         const badgeStatus = inv.status === 'Lunas' ? 
             `<span class="badge-soft-good text-[11px]"><i class="fa-solid fa-check mr-1"></i> LUNAS</span>` : 
             `<div class="space-y-1">
-                <span class="badge-soft-bad text-[10px]"><i class="fa-solid fa-triangle-exclamation mr-1"></i> BELUM LUNAS</span>
+                <span class="${isPartial ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-800' : 'badge-soft-bad text-[10px]'}"><i class="fa-solid ${isPartial ? 'fa-coins' : 'fa-triangle-exclamation'} mr-1"></i> ${isPartial ? 'SEBAGIAN' : 'BELUM LUNAS'}</span>
+                ${isPartial ? `<span class="text-[10px] text-amber-600 dark:text-amber-400 font-semibold block tabular-nums">Terbayar Rp ${paidAmt.toLocaleString()} • Sisa Rp ${remAmt.toLocaleString()}</span>` : ''}
                 <span class="px-2 py-0.5 rounded-full text-[10px] border font-bold ${info.colorClass} block w-fit"><i class="${info.badgeIcon || 'fa-regular fa-clock'} mr-1"></i>${info.label}</span>
              </div>`;
         
+        const btnCicil = inv.status !== 'Lunas' ?
+            `<button onclick="openInvoicePaymentModal('${inv.id}')" class="bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1" title="Catat Pembayaran Cicilan / DP"><i class="fa-solid fa-coins"></i> Cicil</button>` : '';
         const btnLunasi = inv.status !== 'Lunas' ? 
             `<button onclick="markInvoiceAsPaid('${inv.id}', '${safeCustName.replace(/'/g, "\\'")}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1"><i class="fa-solid fa-check"></i> Lunasi</button>` : 
             `<span class="text-xs opacity-50 font-medium">Selesai</span>`;
@@ -7302,7 +8090,9 @@ async function renderInvoicesTable() {
                 <td class="p-3 border border-inherit text-center">
                     <div class="flex items-center justify-center gap-1.5 flex-wrap">
                         <button onclick="downloadInvoicePDF('${safeInvNum}', '${inv.status}')" class="bg-slate-700 hover:bg-slate-800 text-white px-2.5 py-1.5 rounded-lg text-xs font-medium" title="Unduh Nota / Faktur PDF"><i class="fa-solid fa-file-pdf"></i> PDF</button>
+                        <button onclick="copyReceiptFromInvoice('${safeInvNum}')" class="bg-slate-600 hover:bg-slate-700 text-white px-2 py-1.5 rounded-lg text-xs font-medium" title="Salin Struk 58mm Teks / RawBT"><i class="fa-regular fa-copy"></i></button>
                         ${waActionBtn}
+                        ${btnCicil}
                         ${btnLunasi}
                         ${btnDelete}
                     </div>
@@ -7626,7 +8416,10 @@ function confirmDeleteInvoice(invId, invNumber) {
             type: 'DELETE_INVOICE',
             payload: { id: invId }
         }, async () => {
-            const { error } = await supabaseClient.from('invoices').delete().eq('id', invId);
+            const q = (invId && !String(invId).startsWith('inv_'))
+                ? supabaseClient.from('invoices').delete().eq('id', invId)
+                : supabaseClient.from('invoices').delete().eq('invoice_number', invNumber);
+            const { error } = await q;
             if(error) throw error;
         });
     });
@@ -7637,13 +8430,16 @@ async function markInvoiceAsPaid(invId, custName) {
     
     // Optimistic update status invoice dan transaksi terkait
     const inv = invoiceData.find(i => String(i.id) === String(invId));
-    if(inv) inv.status = 'Lunas';
+    if(inv) {
+        inv.status = 'Lunas';
+        inv.paid_amount = Number(inv.total_amount) || 0;
+    }
 
     getAllTransactions().forEach((t) => {
         const isMatch = inv 
             ? ((t.customer === custName && t.date === inv.date) || (inv.invoice_number && t.notes && t.notes.includes(inv.invoice_number)))
             : (t.customer === custName);
-        if(isMatch && t.status === 'Belum Lunas') {
+        if(isMatch && t.status !== 'Lunas') {
             t.status = 'Lunas';
         }
     });
@@ -8597,7 +9393,9 @@ function syncDailyInvoiceForCustomerDate(customerName, dateStr) {
         return { action: 'delete', inv };
     } else {
         inv.total_amount = remainingTrx.reduce((sum, t) => sum + (Number(t.totalSell) || 0), 0);
-        inv.status = remainingTrx.some(t => t.status !== 'Lunas') ? 'Belum Lunas' : 'Lunas';
+        const hasBelum = remainingTrx.some(t => t.status === 'Belum Lunas');
+        const hasTempo = remainingTrx.some(t => t.status === 'Tempo');
+        inv.status = hasBelum ? 'Belum Lunas' : (hasTempo ? 'Tempo' : 'Lunas');
         return { action: 'update', inv };
     }
 }
@@ -8628,8 +9426,15 @@ function confirmDeleteTrx(id) {
         } else if (trx.source && trx.itemName) {
             const mItem = masterData.find(m => m.name === trx.itemName && m.source === trx.source);
             if(mItem && mItem.stock_qty !== undefined) {
-                mItem.stock_qty += (trx.qty || 1);
-                masterToRestore = { id: mItem.id, stock_qty: mItem.stock_qty };
+                const restQty = trx.qty || 1;
+                mItem.stock_qty += restQty;
+                masterToRestore = { id: mItem.id, deltaQty: restQty, stock_qty: mItem.stock_qty };
+                if (typeof recordStockMovement === 'function') {
+                    recordStockMovement({
+                        masterId: mItem.id, itemName: trx.itemName, deltaQty: restQty, afterQty: mItem.stock_qty,
+                        type: 'DELETE_RESTORE', refNo: `TRX #${id}`, notes: `Pengembalian hapus transaksi ${trx.customer}`
+                    });
+                }
             }
         }
 
@@ -8657,10 +9462,14 @@ function confirmDeleteTrx(id) {
         }, async () => {
             if(trx.source === 'Repack' && trx.batch) {
                 const rItem = repackData.find(r => r.id === trx.batch);
-                if(rItem) await supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', trx.batch);
+                if(rItem) {
+                    if (typeof syncRepackStockDeltaCloud === 'function') await syncRepackStockDeltaCloud(trx.batch, +(trx.qty || 1), rItem.remaining_qty);
+                    else await supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', trx.batch);
+                }
             }
             if(masterToRestore) {
-                await supabaseClient.from('master').update({ stock_qty: masterToRestore.stock_qty }).eq('id', masterToRestore.id);
+                if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterToRestore.id, masterToRestore.deltaQty, masterToRestore.stock_qty);
+                else await supabaseClient.from('master').update({ stock_qty: masterToRestore.stock_qty }).eq('id', masterToRestore.id);
             }
             if (!String(id).startsWith('trx_')) {
                 const { error } = await supabaseClient.from('transactions').delete().eq('id', id);
@@ -8928,11 +9737,43 @@ async function saveEditTrx(event) {
     const trx = targetList[idx];
     const oldCustomer = trx.customer;
     const oldDate = trx.date;
+    const oldQty = Number(trx.qty) || 0;
 
-    // Calculate new financials
-    const newTotalModal = newQty * newBuy;
+    // Adjust stock when qty changes on the same product/batch (skip return rows qty <= 0)
+    let repackStockPatch = null;
+    let masterStockPatch = null;
+    const qtyDelta = newQty - oldQty;
+    if (qtyDelta !== 0 && oldQty > 0 && newSource === trx.source && newItemName === trx.itemName) {
+        if (trx.source === 'Repack' && trx.batch && Array.isArray(repackData)) {
+            const rItem = repackData.find(r => String(r.id) === String(trx.batch));
+            if (rItem) {
+                if (rItem.remaining_qty + oldQty < newQty) {
+                    return showNotification("Stok Kurang", `Sisa stok repack tidak cukup untuk qty ${newQty}.`, "warning");
+                }
+                rItem.remaining_qty = rItem.remaining_qty + oldQty - newQty;
+                repackStockPatch = { id: rItem.id, deltaQty: -qtyDelta, remaining_qty: rItem.remaining_qty };
+            }
+        } else if (trx.source && Array.isArray(masterData)) {
+            const mItem = masterData.find(m => m.name === trx.itemName && m.source === trx.source);
+            if (mItem && mItem.stock_qty !== undefined) {
+                mItem.stock_qty = Math.max(0, mItem.stock_qty + oldQty - newQty);
+                masterStockPatch = { id: mItem.id, deltaQty: -qtyDelta, stock_qty: mItem.stock_qty };
+                if (qtyDelta > 0 && typeof consumeMasterBatchesFefo === 'function') consumeMasterBatchesFefo(mItem.id, qtyDelta);
+                if (typeof recordStockMovement === 'function') {
+                    recordStockMovement({
+                        masterId: mItem.id, itemName: mItem.name, deltaQty: -qtyDelta, afterQty: mItem.stock_qty,
+                        type: 'EDIT_ADJ', refNo: `TRX #${id}`, notes: `Edit qty ${oldQty} -> ${newQty}`
+                    });
+                }
+            }
+        }
+    }
+
+    // Calculate new financials (consistent with POS trx-form & getEffectiveTrxProfit invariant)
+    const newTotalModal = (newQty * newBuy) + newExtraCost;
     const newTotalSell = newQty * newSell;
-    const newProfitPerItem = (newSell - newBuy) * newQty - newExtraCost;
+    const newNetProfitTotal = newTotalSell - newTotalModal;
+    const newProfitPerItem = newNetProfitTotal / newQty;
 
     // Update object fields
     trx.date = newDate;
@@ -8963,10 +9804,10 @@ async function saveEditTrx(event) {
     }
 
     // Auto-sync invoice for customer & date (recalculate invoice total & status)
-    syncDailyInvoiceForCustomerDate(oldCustomer, oldDate);
-    if (oldCustomer !== newCustomer || oldDate !== newDate) {
-        syncDailyInvoiceForCustomerDate(newCustomer, newDate);
-    }
+    const invSync = syncDailyInvoiceForCustomerDate(oldCustomer, oldDate);
+    const invSyncNew = (oldCustomer !== newCustomer || oldDate !== newDate)
+        ? syncDailyInvoiceForCustomerDate(newCustomer, newDate)
+        : null;
 
     // Recalculate daily profit for active sheet
     if (typeof calculateDailyProfits === 'function') {
@@ -8978,6 +9819,8 @@ async function saveEditTrx(event) {
     renderInvoicesTable();
     updateDashboard();
     renderFinancialChart();
+    if (masterStockPatch && typeof renderMaster === 'function') renderMaster();
+    if (repackStockPatch && typeof renderRepackWarehouse === 'function') renderRepackWarehouse();
     if (typeof renderCustomer === 'function') renderCustomer();
     if (typeof renderArAgingTableOnly === 'function') renderArAgingTableOnly();
 
@@ -8999,7 +9842,7 @@ async function saveEditTrx(event) {
         sell_price: newSell,
         total_sell: newTotalSell,
         status: newStatus,
-        profit: (newProfitPerItem * newQty),
+        profit: newNetProfitTotal,
         profit_per_item: newProfitPerItem,
         extra_cost: newExtraCost,
         extra_cost_note: newExtraCostNote,
@@ -9010,13 +9853,24 @@ async function saveEditTrx(event) {
     // Dispatch Supabase mutation
     dispatchMutation({
         type: 'UPDATE_TRANSACTION',
-        payload: { id: trx.id, invSync, ...cloudTrxUpdate }
+        payload: { id: trx.id, invSync, invSyncNew, repackStockPatch, masterStockPatch, ...cloudTrxUpdate }
     }, async () => {
         if (!String(id).startsWith('trx_')) {
             const { error } = await supabaseClient.from('transactions').update(cloudTrxUpdate).eq('id', id);
             if (error) throw error;
         }
-        if (typeof syncDailyInvoiceCloud === 'function') await syncDailyInvoiceCloud(invSync);
+        if (repackStockPatch) {
+            if (typeof syncRepackStockDeltaCloud === 'function') await syncRepackStockDeltaCloud(repackStockPatch.id, repackStockPatch.deltaQty, repackStockPatch.remaining_qty);
+            else await supabaseClient.from('repack').update({ remaining_qty: repackStockPatch.remaining_qty }).eq('id', repackStockPatch.id);
+        }
+        if (masterStockPatch) {
+            if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterStockPatch.id, masterStockPatch.deltaQty, masterStockPatch.stock_qty);
+            else await supabaseClient.from('master').update({ stock_qty: masterStockPatch.stock_qty }).eq('id', masterStockPatch.id);
+        }
+        if (typeof syncDailyInvoiceCloud === 'function') {
+            await syncDailyInvoiceCloud(invSync);
+            if (invSyncNew) await syncDailyInvoiceCloud(invSyncNew);
+        }
     });
 }
 
@@ -9077,30 +9931,37 @@ async function printMonthlyRecapPDF() {
     const list = transactionData[activeMonthSheet] || [];
     if(list.length === 0) return showNotification("Peringatan", `Sheet ${activeMonthSheet} kosong.`, "warning");
 
-    let totalPendapatan = 0; let totalModal = 0; let totalKeuntungan = 0;
+    const isSuperAdmin = currentRole === 'super_admin';
+    let totalPendapatanLunas = 0; let totalModalLunas = 0; let totalKeuntungan = 0;
     let tbody = document.getElementById('inv-cart-body');
 
     const rows = list.map((t, index) => {
-        const itemProfit = getEffectiveTrxProfit(t);
-        const itemModal = getEffectiveTrxModal(t);
-        totalPendapatan += (t.totalSell || 0);
-        totalModal += itemModal;
-        if(t.status === 'Lunas') totalKeuntungan += itemProfit;
+        const itemProfit = isSuperAdmin ? getEffectiveTrxProfit(t) : 0;
+        const itemModal = isSuperAdmin ? getEffectiveTrxModal(t) : 0;
+        if(t.status === 'Lunas') {
+            totalPendapatanLunas += (t.totalSell || 0);
+            totalModalLunas += itemModal;
+            totalKeuntungan += itemProfit;
+        }
 
         const safeCustomer = escapeHtml(t.customer || '');
         const safeItemName = escapeHtml(t.itemName || '');
         const safeDate = escapeHtml(t.date || '');
         const safeStatus = escapeHtml(t.status || '');
+        const modalCell = isSuperAdmin ? `Rp ${itemModal.toLocaleString()}` : '-';
 
         return `
             <tr class="border-b border-slate-200 text-xs">
                 <td class="py-2.5 pr-2">${index + 1}. ${safeDate} - <b>${safeCustomer}</b><br><span class="opacity-70">${safeItemName} (${t.qty}x)</span></td>
                 <td class="py-2.5 px-2 text-center">${safeStatus}</td>
-                <td class="py-2.5 px-2 text-right">Rp ${itemModal.toLocaleString()}</td>
+                <td class="py-2.5 px-2 text-right">${modalCell}</td>
                 <td class="py-2.5 pl-2 text-right font-bold">Rp ${(t.totalSell || 0).toLocaleString()}</td>
             </tr>`;
     }).join('');
     if(tbody) tbody.innerHTML = rows;
+
+    const monthExp = isSuperAdmin ? (expenseData || []).filter(e => e.date && getCurrentMonthKey(new Date(e.date.slice(0, 10) + 'T00:00:00')) === activeMonthSheet).reduce((s, e) => s + (Number(e.amount) || 0), 0) : 0;
+    const netProfitFinal = totalKeuntungan - monthExp;
 
     document.getElementById('pdf-doc-title').innerText = "REKAP LAPORAN KEUANGAN";
     updateInvoicePDFStatus('');
@@ -9108,10 +9969,10 @@ async function printMonthlyRecapPDF() {
     document.getElementById('inv-meta-customer').innerText = activeMonthSheet;
     document.getElementById('inv-meta-date').innerText = getLocalDateStr();
     document.getElementById('pdf-meta-id-wrap').style.display = "none";
-    document.getElementById('pdf-subtotal-row').innerHTML = `<span>Total Modal (HPP)</span><span id="inv-subtotal" class="font-medium">Rp ${totalModal.toLocaleString()}</span>`;
-    document.getElementById('pdf-total-label').innerText = "Keuntungan Bersih (Lunas)";
-    document.getElementById('inv-grand-total').innerText = 'Rp ' + totalKeuntungan.toLocaleString();
-    document.getElementById('pdf-footer-note').innerText = `Total Pendapatan Periode Ini: Rp ${totalPendapatan.toLocaleString()}`;
+    document.getElementById('pdf-subtotal-row').innerHTML = `<span>${isSuperAdmin ? 'Modal HPP + Beban (Lunas)' : 'Ringkasan Rekap'}</span><span id="inv-subtotal" class="font-medium">${isSuperAdmin ? 'Rp ' + (totalModalLunas + monthExp).toLocaleString() : list.length + ' transaksi'}</span>`;
+    document.getElementById('pdf-total-label').innerText = isSuperAdmin ? "Laba Bersih Final (Lunas)" : "Total Kas Masuk (Lunas)";
+    document.getElementById('inv-grand-total').innerText = 'Rp ' + (isSuperAdmin ? netProfitFinal : totalPendapatanLunas).toLocaleString();
+    document.getElementById('pdf-footer-note').innerText = `Total Kas Masuk Lunas Periode Ini: Rp ${totalPendapatanLunas.toLocaleString()}`;
 
     const fileName = `Rekap_Keuangan_${activeMonthSheet.replace(' ', '_')}.pdf`;
 
@@ -9312,6 +10173,20 @@ function updateDashboard() {
 
         totalExpense += (exp.amount || 0);
     });
+
+    // Sesuaikan Piutang & Kas Masuk terhadap pembayaran cicilan parsial invoice yang belum Lunas penuh
+    if (typeof invoiceData !== 'undefined' && Array.isArray(invoiceData)) {
+        invoiceData.forEach(inv => {
+            if (!inv || inv.status === 'Lunas' || !(Number(inv.paid_amount) > 0)) return;
+            const iDate = (inv.date || '').trim().slice(0, 10);
+            if (currentDashboardTimeFilter === 'today' && iDate !== todayStr) return;
+            if (currentDashboardTimeFilter === '7days' && (iDate < cutoff7Str || iDate > todayStr)) return;
+            if (currentDashboardTimeFilter === '30days' && (iDate < cutoff30Str || iDate > todayStr)) return;
+            const part = Math.min(Number(inv.paid_amount) || 0, Number(inv.total_amount) || 0, Piutang);
+            Piutang -= part;
+            Pendapatan += part;
+        });
+    }
 
     const NetProfitFinal = KeuntunganKotor - totalExpense;
     const isSuperAdmin = currentRole === 'super_admin';
@@ -10143,6 +11018,17 @@ async function saveBulkTransactions() {
         return showNotification("Validasi Gagal", "Mohon lengkapi tanggal, pelanggan, dan sumber agen.", "error");
     }
 
+    // Validasi & potong stok master sebelum simpan
+    const masterUpdates = [];
+    for (const it of checkedItems) {
+        const mItem = masterData.find(m => String(m.id) === String(it.id));
+        if (mItem && mItem.stock_qty !== undefined) {
+            if (mItem.stock_qty <= 0 || it.qty > mItem.stock_qty) {
+                return showNotification("Stok Kurang", `Stok ${mItem.name} tidak mencukupi (Tersisa: ${Math.max(0, mItem.stock_qty)} pcs).`, "warning");
+            }
+        }
+    }
+
     const parsedBulkDate = date ? new Date(date + 'T00:00:00') : new Date();
     const monthKey = (!isNaN(parsedBulkDate.getTime())) ? getCurrentMonthKey(parsedBulkDate) : (activeMonthSheet || getCurrentMonthKey(new Date()));
     if (!transactionData[monthKey]) transactionData[monthKey] = [];
@@ -10177,6 +11063,19 @@ async function saveBulkTransactions() {
     const dbTrxRows = [];
 
     checkedItems.forEach(it => {
+        const mItem = masterData.find(m => String(m.id) === String(it.id));
+        if (mItem && mItem.stock_qty !== undefined) {
+            mItem.stock_qty = Math.max(0, mItem.stock_qty - it.qty);
+            masterUpdates.push({ id: mItem.id, deltaQty: -it.qty, newStockQty: mItem.stock_qty });
+            if (typeof consumeMasterBatchesFefo === 'function') consumeMasterBatchesFefo(mItem.id, it.qty);
+            if (typeof recordStockMovement === 'function') {
+                recordStockMovement({
+                    masterId: mItem.id, itemName: it.name, deltaQty: -it.qty, afterQty: mItem.stock_qty,
+                    type: 'BULK_SALE', refNo: invNumber, notes: `Bulk Order ke ${customer}`
+                });
+            }
+        }
+
         const totalModalComputed = it.buy * it.qty;
         const totalSellComputed = it.sell * it.qty;
         const netProfitItem = (totalSellComputed - totalModalComputed) / it.qty;
@@ -10218,6 +11117,7 @@ async function saveBulkTransactions() {
     renderMonthTabs();
     updateDashboard();
     renderFinancialChart();
+    if (masterUpdates.length > 0 && typeof renderMaster === 'function') renderMaster();
     renderInvoicesTable();
     renderTransactionsForActiveSheet();
 
@@ -10226,6 +11126,7 @@ async function saveBulkTransactions() {
         type: 'INSERT_BULK_TRANSACTIONS',
         payload: {
             transactions: dbTrxRows,
+            masterUpdates,
             invoice: {
                 id: existingInv.id,
                 invoice_number: invNumber,
@@ -10238,6 +11139,13 @@ async function saveBulkTransactions() {
             }
         }
     }, async () => {
+        if (masterUpdates.length > 0) {
+            await Promise.all(masterUpdates.map(u =>
+                typeof syncMasterStockDeltaCloud === 'function'
+                    ? syncMasterStockDeltaCloud(u.id, u.deltaQty, u.newStockQty)
+                    : supabaseClient.from('master').update({ stock_qty: u.newStockQty }).eq('id', u.id)
+            ));
+        }
         if (dbTrxRows.length > 0) {
             const { data: insertedTrx, error: trxErr } = await supabaseClient.from('transactions').insert(dbTrxRows).select();
             if (trxErr) throw trxErr;
@@ -10315,6 +11223,7 @@ async function consolidateDailyInvoices() {
 
                 masterInvUpdates.push({
                     id: masterInv.id,
+                    invoice_number: masterInv.invoice_number,
                     total_amount: masterInv.total_amount,
                     status: masterInv.status
                 });
@@ -10344,14 +11253,17 @@ async function consolidateDailyInvoices() {
                     type: 'CONSOLIDATE_DAILY_INVOICES',
                     payload: { idsToDelete, masterInvUpdates }
                 }, async () => {
-                    if (idsToDelete.length > 0) {
-                        await supabaseClient.from('invoices').delete().in('id', idsToDelete);
+                    const cloudIdsToDelete = idsToDelete.filter(id => !String(id).startsWith('inv_'));
+                    if (cloudIdsToDelete.length > 0) {
+                        await supabaseClient.from('invoices').delete().in('id', cloudIdsToDelete);
                     }
                     for (const up of masterInvUpdates) {
+                        const matchCol = (up.id && !String(up.id).startsWith('inv_')) ? 'id' : 'invoice_number';
+                        const matchVal = matchCol === 'id' ? up.id : up.invoice_number;
                         await supabaseClient.from('invoices').update({
                             total_amount: up.total_amount,
                             status: up.status
-                        }).eq('id', up.id);
+                        }).eq(matchCol, matchVal);
                     }
                 });
             }
@@ -10360,6 +11272,213 @@ async function consolidateDailyInvoices() {
             showNotification("Berhasil", `Berhasil menggabungkan ${totalInvoicesToMerge} nota menjadi ${duplicateGroups.length} invoice harian terpadu!`, "success");
         }
     );
+}
+
+// =========================================================================
+// PEMBAYARAN CICILAN / PARSIAL INVOICE & PENCARIAN ARSIP SERVER
+// =========================================================================
+function openInvoicePaymentModal(invId) {
+    if (currentRole === 'view') return showNotification("Akses Ditolak", "Akun viewer tidak diizinkan mencatat pembayaran.", "error");
+    const inv = invoiceData.find(i => String(i.id) === String(invId));
+    if (!inv) return showNotification("Gagal", "Invoice tidak ditemukan.", "error");
+
+    const totalAmt = Number(inv.total_amount) || 0;
+    const paidAmt = inv.status === 'Lunas' ? totalAmt : (Number(inv.paid_amount) || 0);
+    const remAmt = Math.max(0, totalAmt - paidAmt);
+
+    document.getElementById('pay-inv-id').value = String(inv.id);
+    document.getElementById('pay-inv-number').innerText = inv.invoice_number || '-';
+    document.getElementById('pay-inv-cust').innerText = inv.customer_name || '-';
+    document.getElementById('pay-inv-total').innerText = 'Rp ' + totalAmt.toLocaleString('id-ID');
+    document.getElementById('pay-inv-paid').innerText = 'Rp ' + paidAmt.toLocaleString('id-ID');
+    document.getElementById('pay-inv-remaining').innerText = 'Rp ' + remAmt.toLocaleString('id-ID');
+
+    const amtInput = document.getElementById('pay-inv-amount');
+    if (amtInput) amtInput.value = remAmt > 0 ? remAmt.toLocaleString('id-ID') : '';
+    const dateInput = document.getElementById('pay-inv-date');
+    if (dateInput) dateInput.value = typeof getLocalDateStr === 'function' ? getLocalDateStr() : new Date().toISOString().slice(0, 10);
+    const noteInput = document.getElementById('pay-inv-notes');
+    if (noteInput) noteInput.value = '';
+
+    const histBody = document.getElementById('pay-inv-history-body');
+    if (histBody) {
+        const list = (typeof invoicePaymentsData !== 'undefined' ? invoicePaymentsData : [])
+            .filter(p => p.invoice_number === inv.invoice_number || String(p.invoice_id) === String(inv.id));
+        histBody.innerHTML = list.length === 0
+            ? `<tr><td colspan="4" class="p-3 text-center opacity-60">Belum ada riwayat cicilan tercatat untuk nota ini.</td></tr>`
+            : list.map(p => `
+                <tr class="hover:bg-slate-50/50">
+                    <td class="p-2 border border-inherit font-mono">${escapeHtml(p.date)}</td>
+                    <td class="p-2 border border-inherit font-bold text-emerald-600">Rp ${(Number(p.amount) || 0).toLocaleString('id-ID')}</td>
+                    <td class="p-2 border border-inherit">${escapeHtml(p.method || 'Transfer')}</td>
+                    <td class="p-2 border border-inherit opacity-80">${escapeHtml(p.notes || '-')}</td>
+                </tr>`).join('');
+    }
+
+    openModalById('modal-invoice-payment');
+}
+
+function closeInvoicePaymentModal() {
+    closeModalById('modal-invoice-payment');
+}
+
+async function saveInvoicePayment(e) {
+    if (e) e.preventDefault();
+    if (currentRole === 'view') return showNotification("Akses Ditolak", "Akun viewer tidak diizinkan.", "error");
+
+    const invId = document.getElementById('pay-inv-id')?.value;
+    const inv = invoiceData.find(i => String(i.id) === String(invId));
+    if (!inv) return showNotification("Gagal", "Invoice tidak ditemukan.", "error");
+
+    const amount = getCleanNumber('pay-inv-amount');
+    const date = document.getElementById('pay-inv-date')?.value || getLocalDateStr();
+    const method = document.getElementById('pay-inv-method')?.value || 'Transfer';
+    const notes = document.getElementById('pay-inv-notes')?.value.trim() || '-';
+
+    if (amount <= 0) {
+        return showNotification("Validasi Gagal", "Nominal pembayaran harus lebih dari Rp 0.", "warning");
+    }
+
+    const totalAmt = Number(inv.total_amount) || 0;
+    const prevPaid = inv.status === 'Lunas' ? totalAmt : (Number(inv.paid_amount) || 0);
+    const newPaid = Math.min(totalAmt, prevPaid + amount);
+    const newStatus = newPaid >= totalAmt ? 'Lunas' : 'Sebagian';
+
+    inv.paid_amount = newPaid;
+    inv.status = newStatus;
+
+    const payRec = {
+        id: 'pay_' + Date.now(),
+        invoice_id: (!String(inv.id).startsWith('inv_')) ? Number(inv.id) : null,
+        invoice_number: inv.invoice_number,
+        customer_name: inv.customer_name,
+        date,
+        amount,
+        method,
+        notes,
+        operator: currentUser || 'system'
+    };
+    if (typeof invoicePaymentsData !== 'undefined' && Array.isArray(invoicePaymentsData)) {
+        invoicePaymentsData.unshift(payRec);
+    }
+
+    if (newStatus === 'Lunas') {
+        getAllTransactions().forEach(t => {
+            const isMatch = (t.customer === inv.customer_name && t.date === inv.date) || (inv.invoice_number && t.notes && t.notes.includes(inv.invoice_number));
+            if (isMatch && t.status !== 'Lunas') t.status = 'Lunas';
+        });
+    }
+
+    saveCacheToLocal();
+    renderInvoicesTable();
+    renderTransactionsForActiveSheet();
+    updateDashboard();
+    renderFinancialChart();
+    if (typeof renderCustomer === 'function') renderCustomer();
+    closeInvoicePaymentModal();
+
+    logAuditActivity(
+        newStatus === 'Lunas' ? 'INVOICE_PAID' : 'INVOICE_PARTIAL_PAY',
+        inv.invoice_number,
+        `Pembayaran ${method} Rp ${amount.toLocaleString('id-ID')} (${newStatus} • Total terbayar Rp ${newPaid.toLocaleString('id-ID')})`
+    );
+    showNotification("Sukses", newStatus === 'Lunas' ? `Invoice ${inv.invoice_number} resmi LUNAS!` : `Cicilan Rp ${amount.toLocaleString('id-ID')} tercatat!`, "success");
+
+    const cloudPay = {
+        invoice_id: payRec.invoice_id,
+        invoice_number: inv.invoice_number,
+        customer_name: inv.customer_name,
+        date,
+        amount,
+        method,
+        notes,
+        operator: payRec.operator
+    };
+    dispatchMutation({
+        type: 'UPDATE_INVOICE_PAYMENT',
+        payload: {
+            invId: inv.id,
+            invoiceNumber: inv.invoice_number,
+            status: newStatus,
+            paidAmount: newPaid,
+            paymentRecord: cloudPay,
+            customerName: inv.customer_name,
+            date: inv.date
+        }
+    }, async () => {
+        try { await supabaseClient.from('invoice_payments').insert([cloudPay]); } catch (err) {}
+        const matchCol = (inv.id && !String(inv.id).startsWith('inv_')) ? 'id' : 'invoice_number';
+        const matchVal = matchCol === 'id' ? inv.id : inv.invoice_number;
+        const { error } = await supabaseClient.from('invoices').update({ status: newStatus, paid_amount: newPaid }).eq(matchCol, matchVal);
+        if (error) await supabaseClient.from('invoices').update({ status: newStatus }).eq(matchCol, matchVal);
+        if (newStatus === 'Lunas') {
+            await supabaseClient.from('transactions').update({ status: 'Lunas' }).eq('customer', inv.customer_name).eq('date', inv.date);
+        }
+    });
+}
+
+let _serverArchivePage = 1;
+function openServerArchiveSearchModal() {
+    _serverArchivePage = 1;
+    const inp = document.getElementById('server-archive-query');
+    if (inp) inp.value = document.getElementById('quick-search')?.value || '';
+    openModalById('modal-server-archive');
+    runServerArchiveSearch(1);
+}
+
+function closeServerArchiveSearchModal() {
+    closeModalById('modal-server-archive');
+}
+
+async function runServerArchiveSearch(page = 1) {
+    _serverArchivePage = Math.max(1, page);
+    const q = document.getElementById('server-archive-query')?.value || '';
+    const mk = document.getElementById('server-archive-month')?.value || 'all';
+    const tbody = document.getElementById('server-archive-body');
+    const infoEl = document.getElementById('server-archive-info');
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center opacity-70"><i class="fa-solid fa-circle-notch fa-spin mr-1"></i> Mengambil data terpaginasi dari server...</td></tr>`;
+
+    if (typeof fetchServerPaginatedTransactions !== 'function') {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-500">Gateway server pagination tidak tersedia.</td></tr>`;
+        return;
+    }
+
+    const res = await fetchServerPaginatedTransactions({ page: _serverArchivePage, pageSize: 25, monthKey: mk, search: q });
+    if (!res || !res.success) {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-500">Gagal memuat dari server: ${escapeHtml(res?.error || 'Offline')}</td></tr>`;
+        return;
+    }
+
+    if (infoEl) {
+        infoEl.innerText = `Halaman ${res.page} / ${Math.max(1, res.totalPages || 1)} (${res.totalCount} total transaksi)`;
+    }
+
+    if (!res.data || res.data.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center opacity-60">Tidak ada transaksi cocok di arsip server.</td></tr>`;
+        return;
+    }
+
+    const isSuperAdmin = currentRole === 'super_admin';
+    tbody.innerHTML = res.data.map(t => `
+        <tr class="hover:bg-slate-50/50">
+            <td class="p-2 border border-inherit font-mono text-[11px]">${escapeHtml(t.date)}<span class="block text-[10px] opacity-60">${escapeHtml(t.monthKey || '')}</span></td>
+            <td class="p-2 border border-inherit font-semibold">${escapeHtml(t.customer)}</td>
+            <td class="p-2 border border-inherit">${escapeHtml(t.itemName)} <span class="text-[10px] opacity-60">(${t.qty}x)</span></td>
+            <td class="p-2 border border-inherit font-mono text-right">Rp ${(Number(t.totalSell) || 0).toLocaleString('id-ID')}</td>
+            <td class="p-2 border border-inherit text-center">${escapeHtml(t.status)}</td>
+            <td class="p-2 border border-inherit font-mono text-right">${isSuperAdmin ? 'Rp ' + (Number(t.profit) || 0).toLocaleString('id-ID') : '-'}</td>
+        </tr>`).join('');
+}
+
+if (typeof window !== 'undefined') {
+    window.getInvoiceRemainingAmount = getInvoiceRemainingAmount;
+    window.openInvoicePaymentModal = openInvoicePaymentModal;
+    window.closeInvoicePaymentModal = closeInvoicePaymentModal;
+    window.saveInvoicePayment = saveInvoicePayment;
+    window.openServerArchiveSearchModal = openServerArchiveSearchModal;
+    window.closeServerArchiveSearchModal = closeServerArchiveSearchModal;
+    window.runServerArchiveSearch = runServerArchiveSearch;
 }
 
 
@@ -10508,7 +11627,7 @@ function renderReportPnL(data) {
 
     // Stat Cards
     document.getElementById('rep-pnl-revenue').innerText = "Rp " + totalRev.toLocaleString('id-ID');
-    document.getElementById('rep-pnl-revenue-sub').innerText = `${data.transactions.length} transaksi (${paidRev > 0 ? Math.round((paidRev / totalRev) * 100) : 0}% lunas)`;
+    document.getElementById('rep-pnl-revenue-sub').innerText = `${data.transactions.length} transaksi • Akrual (Kas Lunas: Rp ${paidRev.toLocaleString('id-ID')})`;
     document.getElementById('rep-pnl-cogs').innerText = "Rp " + totalCOGS.toLocaleString('id-ID');
     document.getElementById('rep-pnl-gross').innerText = "Rp " + grossProfit.toLocaleString('id-ID');
     document.getElementById('rep-pnl-gross-margin').innerText = `Margin Kotor: ${grossMargin.toFixed(1)}%`;
@@ -10732,10 +11851,8 @@ function renderReportReceivables(data) {
     }
 
     tbody.innerHTML = list.map(item => {
-        const cleanPhone = typeof normalizeWaPhone === 'function'
-            ? normalizeWaPhone(item.phone)
-            : (item.phone || '').replace(/[^0-9]/g, '').replace(/^0/, '62');
-        const waBtn = cleanPhone && cleanPhone !== '-' ? `
+        const cleanPhone = normalizeWaPhone(item.phone);
+        const waBtn = cleanPhone ? `
             <button onclick="sendReportWhatsApp('${cleanPhone}', decodeURIComponent('${encodeURIComponent(item.name || '').replace(/'/g, "%27")}'), ${item.total}, ${item.count})" class="theme-input px-2.5 py-1 rounded-lg border text-xs font-semibold hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 transition flex items-center gap-1 mx-auto">
                 <i class="fa-brands fa-whatsapp text-emerald-600"></i> Pengingat WA
             </button>
@@ -10755,9 +11872,7 @@ function renderReportReceivables(data) {
 }
 
 function sendReportWhatsApp(phone, custName, amount, count) {
-    const formattedPhone = typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(phone)
-        : String(phone || '').replace(/\D/g, '').replace(/^0/, '62');
+    const formattedPhone = normalizeWaPhone(phone);
     const message = encodeURIComponent(
         `Halo ${custName},\n\nKami dari SnackLoop ERP ingin mengonfirmasi bahwa terdapat ${count} nota transaksi yang belum lunas dengan total sebesar Rp ${amount.toLocaleString('id-ID')}.\n\nMohon informasi estimasi pembayarannya ya. Terima kasih banyak atas kerjasamanya!`
     );
@@ -11802,7 +12917,9 @@ function confirmDeleteReturn(returnId) {
                 supabaseClient.from('transactions').delete().ilike('notes', `%${item.return_code}%`).then(() => {}).catch(() => {});
             }
             if (item.action_type === 'beban_rusak' && item.item_name) {
-                supabaseClient.from('expenses').delete().eq('date', item.date).ilike('description', `%Kerugian Retur Rusak: ${item.item_name}%`).then(() => {}).catch(() => {});
+                supabaseClient.from('expenses').delete().eq('date', item.date).ilike('description', `%Kerugian Retur Rusak: ${item.item_name}%`)
+                    .then(r => (r.error ? supabaseClient.from('expenses').delete().eq('date', item.date).ilike('notes', `%Kerugian Retur Rusak: ${item.item_name}%`) : r))
+                    .catch(() => {});
             }
             if (invSync && typeof syncDailyInvoiceCloud === 'function') {
                 syncDailyInvoiceCloud(invSync).catch(() => {});
@@ -13464,21 +14581,7 @@ function isAppInstalled() {
 }
 
 function showPwaInstallElements() {
-    // Sembunyikan floating banner & tombol navbar agar tidak mengganggu tampilan website
-    const banner = document.getElementById('pwa-install-banner');
-    if (banner) {
-        banner.classList.add('hidden');
-        banner.style.display = 'none';
-    }
-
-    const btn = document.getElementById('btn-install-pwa');
-    if (btn) {
-        btn.classList.add('hidden');
-    }
-    const navItem = document.getElementById('nav-item-install-pwa');
-    if (navItem) {
-        navItem.style.display = 'none';
-    }
+    hidePwaInstallElements();
     updateSettingsInstallButton();
 }
 
@@ -13501,6 +14604,7 @@ function hidePwaInstallElements() {
     const banner = document.getElementById('pwa-install-banner');
     if (banner) {
         banner.classList.add('hidden');
+        banner.style.display = 'none';
     }
     const navItem = document.getElementById('nav-item-install-pwa');
     if (navItem) {
@@ -14230,7 +15334,10 @@ function printThermalReceipt(receiptData, format = 'thermal58') {
 
     const extraCost = receiptData.extraCost || 0;
     const grandTotal = receiptData.grandTotal || (subtotal + extraCost);
-    const statusBayar = receiptData.status === 'Lunas' ? 'LUNAS (SELESAI)' : 'TEMPO / BELUM LUNAS';
+    const paidAmount = Number(receiptData.paidAmount) || 0;
+    const remainingAmount = Math.max(0, grandTotal - paidAmount);
+    const isPartialPaid = receiptData.status !== 'Lunas' && paidAmount > 0;
+    const statusBayar = receiptData.status === 'Lunas' ? 'LUNAS (SELESAI)' : (isPartialPaid ? 'CICILAN / SEBAGIAN' : 'TEMPO / BELUM LUNAS');
 
     const htmlContent = `
         <!DOCTYPE html>
@@ -14334,6 +15441,15 @@ function printThermalReceipt(receiptData, format = 'thermal58') {
                     <span>Kembalian:</span>
                     <span>Rp ${Number(receiptData.changeDue || 0).toLocaleString('id-ID')}</span>
                 </div>` : ''}
+                ${isPartialPaid ? `
+                <div class="flex-between" style="margin-top: 3px;">
+                    <span>Sudah Dibayar:</span>
+                    <span>Rp ${paidAmount.toLocaleString('id-ID')}</span>
+                </div>
+                <div class="flex-between bold" style="margin-top: 2px;">
+                    <span>Sisa Tagihan:</span>
+                    <span>Rp ${remainingAmount.toLocaleString('id-ID')}</span>
+                </div>` : ''}
             </div>
 
             ${bankInfo ? `
@@ -14436,10 +15552,75 @@ function printThermalReceiptFromInvoice(inv, format) {
         customer: inv.customer_name,
         operator: currentUser || 'Kasir',
         status: inv.status,
+        paidAmount: Number(inv.paid_amount) || 0,
         items: items,
         extraCost: 0,
         grandTotal: inv.total_amount
     }, format);
+}
+
+function buildThermalReceiptText(receiptData) {
+    const bizName = (appSettings?.businessName || 'SNACKLOOP ERP').toUpperCase();
+    const lines = [
+        bizName,
+        appSettings?.businessAddress ? `${appSettings.businessAddress}` : '',
+        '--------------------------------',
+        `No. Nota : ${receiptData.noNota || '-'}`,
+        `Tanggal  : ${receiptData.date || '-'}`,
+        `Pelanggan: ${receiptData.customer || 'Pelanggan'}`,
+        `Status   : ${receiptData.status === 'Lunas' ? 'LUNAS' : (receiptData.paidAmount > 0 ? 'SEBAGIAN' : 'TEMPO')}`,
+        '--------------------------------'
+    ].filter(Boolean);
+
+    (receiptData.items || []).forEach(it => {
+        const sub = (Number(it.qty) || 0) * (Number(it.sell) || 0);
+        lines.push(`${it.name}`);
+        lines.push(`  ${it.qty} x ${Number(it.sell).toLocaleString('id-ID')} = Rp ${sub.toLocaleString('id-ID')}`);
+    });
+
+    const grandTotal = Number(receiptData.grandTotal) || 0;
+    const paid = Number(receiptData.paidAmount) || 0;
+    lines.push('--------------------------------');
+    lines.push(`TOTAL    : Rp ${grandTotal.toLocaleString('id-ID')}`);
+    if (receiptData.status !== 'Lunas' && paid > 0) {
+        lines.push(`TERBAYAR : Rp ${paid.toLocaleString('id-ID')}`);
+        lines.push(`SISA     : Rp ${Math.max(0, grandTotal - paid).toLocaleString('id-ID')}`);
+    }
+    if (appSettings?.bankAccount) lines.push(`Transfer : ${appSettings.bankAccount}`);
+    lines.push('*** TERIMA KASIH ***');
+    return lines.join('\n');
+}
+
+async function copyReceiptFromInvoice(invNumber) {
+    const inv = (typeof invoiceData !== 'undefined' ? invoiceData : []).find(i => i.invoice_number === invNumber);
+    if (!inv) return showNotification("Gagal", "Invoice tidak ditemukan.", "error");
+    const foundTrx = typeof getAllTransactions === 'function'
+        ? getAllTransactions().filter(t => t.date === inv.date && t.customer === inv.customer_name)
+        : [];
+    const items = foundTrx.length > 0
+        ? foundTrx.map(t => ({ name: t.itemName, qty: t.qty, sell: t.sell }))
+        : [{ name: 'Pembelian Produk SnackLoop', qty: 1, sell: inv.total_amount }];
+
+    const text = buildThermalReceiptText({
+        noNota: inv.invoice_number,
+        date: inv.date,
+        customer: inv.customer_name,
+        status: inv.status,
+        paidAmount: Number(inv.paid_amount) || 0,
+        items,
+        grandTotal: inv.total_amount
+    });
+    try {
+        if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(text);
+        showNotification("Struk Disalin", "Teks struk 58mm siap ditempel ke RawBT atau WhatsApp!", "success");
+    } catch (err) {
+        showNotification("Gagal Salin", "Clipboard tidak diizinkan oleh browser.", "warning");
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.buildThermalReceiptText = buildThermalReceiptText;
+    window.copyReceiptFromInvoice = copyReceiptFromInvoice;
 }
 
 function testThermalPrintFromSettings() {

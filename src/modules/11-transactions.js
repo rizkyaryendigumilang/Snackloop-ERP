@@ -323,7 +323,7 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
         itemName = rItem.name;
         // Optimistic pengurangan stok repack di memori
         rItem.remaining_qty -= qty;
-        repackUpdateInfo = { batchId: batchId, newRemainingQty: rItem.remaining_qty };
+        repackUpdateInfo = { batchId: batchId, deductQty: qty, newRemainingQty: rItem.remaining_qty };
     } else {
         if(!pVal) return showNotification("Peringatan", "Pilih produk master terlebih dahulu.", "warning");
         const mId = parseInt(pVal.split('|')[1]);
@@ -333,11 +333,12 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
             return showNotification("Peringatan", `Stok produk ${mItem.name} tidak mencukupi (Tersisa: ${Math.max(0, mItem.stock_qty)} pcs).`, "warning");
         }
         itemName = mItem.name;
-        // Optimistic pengurangan stok master
+        // Optimistic pengurangan stok master + FEFO batch
         if(mItem.stock_qty !== undefined) {
             mItem.stock_qty = Math.max(0, mItem.stock_qty - qty);
-            masterUpdateInfo = { id: mItem.id, newStockQty: mItem.stock_qty };
+            masterUpdateInfo = { id: mItem.id, deltaQty: -qty, newStockQty: mItem.stock_qty, itemName: mItem.name };
         }
+        if (typeof consumeMasterBatchesFefo === 'function') consumeMasterBatchesFefo(mItem.id, qty);
     }
 
     // Lock submission & tampilkan feedback visual
@@ -439,6 +440,17 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
         // 1. Optimistic in-memory update
         if(!transactionData[monthKey]) transactionData[monthKey] = [];
         transactionData[monthKey].push(newTrxData);
+        if (masterUpdateInfo && typeof recordStockMovement === 'function') {
+            recordStockMovement({
+                masterId: masterUpdateInfo.id,
+                itemName,
+                deltaQty: masterUpdateInfo.deltaQty,
+                afterQty: masterUpdateInfo.newStockQty,
+                type: 'SALE',
+                refNo: invNumber,
+                notes: `Penjualan ke ${customer}`
+            });
+        }
         saveCacheToLocal();
 
         // 2. Render UI instan
@@ -508,7 +520,8 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
                         newTrxData.id = rpcRes.trx_id;
                         if (rpcRes.inv_id && targetInv) targetInv.id = rpcRes.inv_id;
                         if (masterUpdateInfo) {
-                            await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
+                            if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterUpdateInfo.id, masterUpdateInfo.deltaQty, masterUpdateInfo.newStockQty);
+                            else await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
                         }
                         atomicSuccess = true;
                     }
@@ -519,10 +532,12 @@ document.getElementById('trx-form')?.addEventListener('submit', async function(e
 
             if (!atomicSuccess) {
                 if(repackUpdateInfo) {
-                    await supabaseClient.from('repack').update({ remaining_qty: repackUpdateInfo.newRemainingQty }).eq('id', repackUpdateInfo.batchId);
+                    if (typeof syncRepackStockDeltaCloud === 'function') await syncRepackStockDeltaCloud(repackUpdateInfo.batchId, -(Number(repackUpdateInfo.deductQty) || 0), repackUpdateInfo.newRemainingQty);
+                    else await supabaseClient.from('repack').update({ remaining_qty: repackUpdateInfo.newRemainingQty }).eq('id', repackUpdateInfo.batchId);
                 }
                 if(masterUpdateInfo) {
-                    await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
+                    if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterUpdateInfo.id, masterUpdateInfo.deltaQty, masterUpdateInfo.newStockQty);
+                    else await supabaseClient.from('master').update({ stock_qty: masterUpdateInfo.newStockQty }).eq('id', masterUpdateInfo.id);
                 }
                 const { data: trxRes, error: trxErr } = await supabaseClient.from('transactions').insert([dbTrxPayload]).select();
                 if(trxErr) throw trxErr;
@@ -599,6 +614,13 @@ function _parseIsoDateUtcMs(dateStr) {
     return isNaN(parsed) ? 0 : parsed;
 }
 
+function getInvoiceRemainingAmount(inv) {
+    if (!inv || inv.status === 'Lunas') return 0;
+    const total = Number(inv.total_amount) || 0;
+    const paid = Number(inv.paid_amount) || 0;
+    return Math.max(0, total - paid);
+}
+
 function getInvoiceAgingInfo(inv) {
     if (!inv) return { days: 0, category: 'paid', label: 'Lunas', colorClass: 'text-emerald-500 bg-emerald-500/15 border-emerald-500/30' };
     
@@ -669,19 +691,22 @@ function calculateInvoiceAgingStats() {
 
     invoiceData.forEach(inv => {
         const amt = Number(inv.total_amount) || 0;
+        const paidAmt = Number(inv.paid_amount) || 0;
+        const remAmt = getInvoiceRemainingAmount(inv);
         if (inv.status === 'Lunas') {
             counts['paid'] += 1;
             amounts['paid'] += amt;
         } else {
             countUnpaid += 1;
-            totalUnpaid += amt;
+            totalUnpaid += remAmt;
             counts['unpaid'] += 1;
-            amounts['total'] += amt;
+            amounts['total'] += remAmt;
+            if (paidAmt > 0) amounts['paid'] += Math.min(paidAmt, amt);
 
             const info = getInvoiceAgingInfo(inv);
             if (counts[info.category] !== undefined) {
                 counts[info.category] += 1;
-                amounts[info.category] += amt;
+                amounts[info.category] += remAmt;
             }
         }
     });
@@ -975,7 +1000,7 @@ function renderInvoiceMonthTabs() {
 
         const totalBilled = monthInvoices.reduce((sum, inv) => sum + (Number(inv.total_amount) || 0), 0);
         const unpaidList = monthInvoices.filter(inv => inv.status !== 'Lunas');
-        const totalUnpaid = unpaidList.reduce((sum, inv) => sum + (Number(inv.total_amount) || 0), 0);
+        const totalUnpaid = unpaidList.reduce((sum, inv) => sum + getInvoiceRemainingAmount(inv), 0);
 
         summaryBadge.innerHTML = `
             <span class="opacity-70"><i class="fa-solid fa-calculator text-indigo-500 mr-1"></i> Rekap ${activeInvoiceMonthSheet === 'all' ? 'Semua' : activeInvoiceMonthSheet}:</span>
@@ -1176,14 +1201,21 @@ async function renderInvoicesTable() {
         const safeInvNum = escapeHtml(inv.invoice_number);
         const safeCustName = escapeHtml(inv.customer_name);
         const safeDate = escapeHtml(inv.date);
+        const totalAmt = Number(inv.total_amount) || 0;
+        const paidAmt = inv.status === 'Lunas' ? totalAmt : (Number(inv.paid_amount) || 0);
+        const remAmt = getInvoiceRemainingAmount(inv);
+        const isPartial = inv.status !== 'Lunas' && paidAmt > 0;
 
         const badgeStatus = inv.status === 'Lunas' ? 
             `<span class="badge-soft-good text-[11px]"><i class="fa-solid fa-check mr-1"></i> LUNAS</span>` : 
             `<div class="space-y-1">
-                <span class="badge-soft-bad text-[10px]"><i class="fa-solid fa-triangle-exclamation mr-1"></i> BELUM LUNAS</span>
+                <span class="${isPartial ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300 dark:border-amber-800' : 'badge-soft-bad text-[10px]'}"><i class="fa-solid ${isPartial ? 'fa-coins' : 'fa-triangle-exclamation'} mr-1"></i> ${isPartial ? 'SEBAGIAN' : 'BELUM LUNAS'}</span>
+                ${isPartial ? `<span class="text-[10px] text-amber-600 dark:text-amber-400 font-semibold block tabular-nums">Terbayar Rp ${paidAmt.toLocaleString()} • Sisa Rp ${remAmt.toLocaleString()}</span>` : ''}
                 <span class="px-2 py-0.5 rounded-full text-[10px] border font-bold ${info.colorClass} block w-fit"><i class="${info.badgeIcon || 'fa-regular fa-clock'} mr-1"></i>${info.label}</span>
              </div>`;
         
+        const btnCicil = inv.status !== 'Lunas' ?
+            `<button onclick="openInvoicePaymentModal('${inv.id}')" class="bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1" title="Catat Pembayaran Cicilan / DP"><i class="fa-solid fa-coins"></i> Cicil</button>` : '';
         const btnLunasi = inv.status !== 'Lunas' ? 
             `<button onclick="markInvoiceAsPaid('${inv.id}', '${safeCustName.replace(/'/g, "\\'")}')" class="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold shadow-sm flex items-center gap-1"><i class="fa-solid fa-check"></i> Lunasi</button>` : 
             `<span class="text-xs opacity-50 font-medium">Selesai</span>`;
@@ -1213,7 +1245,9 @@ async function renderInvoicesTable() {
                 <td class="p-3 border border-inherit text-center">
                     <div class="flex items-center justify-center gap-1.5 flex-wrap">
                         <button onclick="downloadInvoicePDF('${safeInvNum}', '${inv.status}')" class="bg-slate-700 hover:bg-slate-800 text-white px-2.5 py-1.5 rounded-lg text-xs font-medium" title="Unduh Nota / Faktur PDF"><i class="fa-solid fa-file-pdf"></i> PDF</button>
+                        <button onclick="copyReceiptFromInvoice('${safeInvNum}')" class="bg-slate-600 hover:bg-slate-700 text-white px-2 py-1.5 rounded-lg text-xs font-medium" title="Salin Struk 58mm Teks / RawBT"><i class="fa-regular fa-copy"></i></button>
                         ${waActionBtn}
+                        ${btnCicil}
                         ${btnLunasi}
                         ${btnDelete}
                     </div>
@@ -1537,7 +1571,10 @@ function confirmDeleteInvoice(invId, invNumber) {
             type: 'DELETE_INVOICE',
             payload: { id: invId }
         }, async () => {
-            const { error } = await supabaseClient.from('invoices').delete().eq('id', invId);
+            const q = (invId && !String(invId).startsWith('inv_'))
+                ? supabaseClient.from('invoices').delete().eq('id', invId)
+                : supabaseClient.from('invoices').delete().eq('invoice_number', invNumber);
+            const { error } = await q;
             if(error) throw error;
         });
     });
@@ -1548,13 +1585,16 @@ async function markInvoiceAsPaid(invId, custName) {
     
     // Optimistic update status invoice dan transaksi terkait
     const inv = invoiceData.find(i => String(i.id) === String(invId));
-    if(inv) inv.status = 'Lunas';
+    if(inv) {
+        inv.status = 'Lunas';
+        inv.paid_amount = Number(inv.total_amount) || 0;
+    }
 
     getAllTransactions().forEach((t) => {
         const isMatch = inv 
             ? ((t.customer === custName && t.date === inv.date) || (inv.invoice_number && t.notes && t.notes.includes(inv.invoice_number)))
             : (t.customer === custName);
-        if(isMatch && t.status === 'Belum Lunas') {
+        if(isMatch && t.status !== 'Lunas') {
             t.status = 'Lunas';
         }
     });
@@ -2508,7 +2548,9 @@ function syncDailyInvoiceForCustomerDate(customerName, dateStr) {
         return { action: 'delete', inv };
     } else {
         inv.total_amount = remainingTrx.reduce((sum, t) => sum + (Number(t.totalSell) || 0), 0);
-        inv.status = remainingTrx.some(t => t.status !== 'Lunas') ? 'Belum Lunas' : 'Lunas';
+        const hasBelum = remainingTrx.some(t => t.status === 'Belum Lunas');
+        const hasTempo = remainingTrx.some(t => t.status === 'Tempo');
+        inv.status = hasBelum ? 'Belum Lunas' : (hasTempo ? 'Tempo' : 'Lunas');
         return { action: 'update', inv };
     }
 }
@@ -2539,8 +2581,15 @@ function confirmDeleteTrx(id) {
         } else if (trx.source && trx.itemName) {
             const mItem = masterData.find(m => m.name === trx.itemName && m.source === trx.source);
             if(mItem && mItem.stock_qty !== undefined) {
-                mItem.stock_qty += (trx.qty || 1);
-                masterToRestore = { id: mItem.id, stock_qty: mItem.stock_qty };
+                const restQty = trx.qty || 1;
+                mItem.stock_qty += restQty;
+                masterToRestore = { id: mItem.id, deltaQty: restQty, stock_qty: mItem.stock_qty };
+                if (typeof recordStockMovement === 'function') {
+                    recordStockMovement({
+                        masterId: mItem.id, itemName: trx.itemName, deltaQty: restQty, afterQty: mItem.stock_qty,
+                        type: 'DELETE_RESTORE', refNo: `TRX #${id}`, notes: `Pengembalian hapus transaksi ${trx.customer}`
+                    });
+                }
             }
         }
 
@@ -2568,10 +2617,14 @@ function confirmDeleteTrx(id) {
         }, async () => {
             if(trx.source === 'Repack' && trx.batch) {
                 const rItem = repackData.find(r => r.id === trx.batch);
-                if(rItem) await supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', trx.batch);
+                if(rItem) {
+                    if (typeof syncRepackStockDeltaCloud === 'function') await syncRepackStockDeltaCloud(trx.batch, +(trx.qty || 1), rItem.remaining_qty);
+                    else await supabaseClient.from('repack').update({ remaining_qty: rItem.remaining_qty }).eq('id', trx.batch);
+                }
             }
             if(masterToRestore) {
-                await supabaseClient.from('master').update({ stock_qty: masterToRestore.stock_qty }).eq('id', masterToRestore.id);
+                if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterToRestore.id, masterToRestore.deltaQty, masterToRestore.stock_qty);
+                else await supabaseClient.from('master').update({ stock_qty: masterToRestore.stock_qty }).eq('id', masterToRestore.id);
             }
             if (!String(id).startsWith('trx_')) {
                 const { error } = await supabaseClient.from('transactions').delete().eq('id', id);
@@ -2839,11 +2892,43 @@ async function saveEditTrx(event) {
     const trx = targetList[idx];
     const oldCustomer = trx.customer;
     const oldDate = trx.date;
+    const oldQty = Number(trx.qty) || 0;
 
-    // Calculate new financials
-    const newTotalModal = newQty * newBuy;
+    // Adjust stock when qty changes on the same product/batch (skip return rows qty <= 0)
+    let repackStockPatch = null;
+    let masterStockPatch = null;
+    const qtyDelta = newQty - oldQty;
+    if (qtyDelta !== 0 && oldQty > 0 && newSource === trx.source && newItemName === trx.itemName) {
+        if (trx.source === 'Repack' && trx.batch && Array.isArray(repackData)) {
+            const rItem = repackData.find(r => String(r.id) === String(trx.batch));
+            if (rItem) {
+                if (rItem.remaining_qty + oldQty < newQty) {
+                    return showNotification("Stok Kurang", `Sisa stok repack tidak cukup untuk qty ${newQty}.`, "warning");
+                }
+                rItem.remaining_qty = rItem.remaining_qty + oldQty - newQty;
+                repackStockPatch = { id: rItem.id, deltaQty: -qtyDelta, remaining_qty: rItem.remaining_qty };
+            }
+        } else if (trx.source && Array.isArray(masterData)) {
+            const mItem = masterData.find(m => m.name === trx.itemName && m.source === trx.source);
+            if (mItem && mItem.stock_qty !== undefined) {
+                mItem.stock_qty = Math.max(0, mItem.stock_qty + oldQty - newQty);
+                masterStockPatch = { id: mItem.id, deltaQty: -qtyDelta, stock_qty: mItem.stock_qty };
+                if (qtyDelta > 0 && typeof consumeMasterBatchesFefo === 'function') consumeMasterBatchesFefo(mItem.id, qtyDelta);
+                if (typeof recordStockMovement === 'function') {
+                    recordStockMovement({
+                        masterId: mItem.id, itemName: mItem.name, deltaQty: -qtyDelta, afterQty: mItem.stock_qty,
+                        type: 'EDIT_ADJ', refNo: `TRX #${id}`, notes: `Edit qty ${oldQty} -> ${newQty}`
+                    });
+                }
+            }
+        }
+    }
+
+    // Calculate new financials (consistent with POS trx-form & getEffectiveTrxProfit invariant)
+    const newTotalModal = (newQty * newBuy) + newExtraCost;
     const newTotalSell = newQty * newSell;
-    const newProfitPerItem = (newSell - newBuy) * newQty - newExtraCost;
+    const newNetProfitTotal = newTotalSell - newTotalModal;
+    const newProfitPerItem = newNetProfitTotal / newQty;
 
     // Update object fields
     trx.date = newDate;
@@ -2874,10 +2959,10 @@ async function saveEditTrx(event) {
     }
 
     // Auto-sync invoice for customer & date (recalculate invoice total & status)
-    syncDailyInvoiceForCustomerDate(oldCustomer, oldDate);
-    if (oldCustomer !== newCustomer || oldDate !== newDate) {
-        syncDailyInvoiceForCustomerDate(newCustomer, newDate);
-    }
+    const invSync = syncDailyInvoiceForCustomerDate(oldCustomer, oldDate);
+    const invSyncNew = (oldCustomer !== newCustomer || oldDate !== newDate)
+        ? syncDailyInvoiceForCustomerDate(newCustomer, newDate)
+        : null;
 
     // Recalculate daily profit for active sheet
     if (typeof calculateDailyProfits === 'function') {
@@ -2889,6 +2974,8 @@ async function saveEditTrx(event) {
     renderInvoicesTable();
     updateDashboard();
     renderFinancialChart();
+    if (masterStockPatch && typeof renderMaster === 'function') renderMaster();
+    if (repackStockPatch && typeof renderRepackWarehouse === 'function') renderRepackWarehouse();
     if (typeof renderCustomer === 'function') renderCustomer();
     if (typeof renderArAgingTableOnly === 'function') renderArAgingTableOnly();
 
@@ -2910,7 +2997,7 @@ async function saveEditTrx(event) {
         sell_price: newSell,
         total_sell: newTotalSell,
         status: newStatus,
-        profit: (newProfitPerItem * newQty),
+        profit: newNetProfitTotal,
         profit_per_item: newProfitPerItem,
         extra_cost: newExtraCost,
         extra_cost_note: newExtraCostNote,
@@ -2921,13 +3008,24 @@ async function saveEditTrx(event) {
     // Dispatch Supabase mutation
     dispatchMutation({
         type: 'UPDATE_TRANSACTION',
-        payload: { id: trx.id, invSync, ...cloudTrxUpdate }
+        payload: { id: trx.id, invSync, invSyncNew, repackStockPatch, masterStockPatch, ...cloudTrxUpdate }
     }, async () => {
         if (!String(id).startsWith('trx_')) {
             const { error } = await supabaseClient.from('transactions').update(cloudTrxUpdate).eq('id', id);
             if (error) throw error;
         }
-        if (typeof syncDailyInvoiceCloud === 'function') await syncDailyInvoiceCloud(invSync);
+        if (repackStockPatch) {
+            if (typeof syncRepackStockDeltaCloud === 'function') await syncRepackStockDeltaCloud(repackStockPatch.id, repackStockPatch.deltaQty, repackStockPatch.remaining_qty);
+            else await supabaseClient.from('repack').update({ remaining_qty: repackStockPatch.remaining_qty }).eq('id', repackStockPatch.id);
+        }
+        if (masterStockPatch) {
+            if (typeof syncMasterStockDeltaCloud === 'function') await syncMasterStockDeltaCloud(masterStockPatch.id, masterStockPatch.deltaQty, masterStockPatch.stock_qty);
+            else await supabaseClient.from('master').update({ stock_qty: masterStockPatch.stock_qty }).eq('id', masterStockPatch.id);
+        }
+        if (typeof syncDailyInvoiceCloud === 'function') {
+            await syncDailyInvoiceCloud(invSync);
+            if (invSyncNew) await syncDailyInvoiceCloud(invSyncNew);
+        }
     });
 }
 
@@ -2988,30 +3086,37 @@ async function printMonthlyRecapPDF() {
     const list = transactionData[activeMonthSheet] || [];
     if(list.length === 0) return showNotification("Peringatan", `Sheet ${activeMonthSheet} kosong.`, "warning");
 
-    let totalPendapatan = 0; let totalModal = 0; let totalKeuntungan = 0;
+    const isSuperAdmin = currentRole === 'super_admin';
+    let totalPendapatanLunas = 0; let totalModalLunas = 0; let totalKeuntungan = 0;
     let tbody = document.getElementById('inv-cart-body');
 
     const rows = list.map((t, index) => {
-        const itemProfit = getEffectiveTrxProfit(t);
-        const itemModal = getEffectiveTrxModal(t);
-        totalPendapatan += (t.totalSell || 0);
-        totalModal += itemModal;
-        if(t.status === 'Lunas') totalKeuntungan += itemProfit;
+        const itemProfit = isSuperAdmin ? getEffectiveTrxProfit(t) : 0;
+        const itemModal = isSuperAdmin ? getEffectiveTrxModal(t) : 0;
+        if(t.status === 'Lunas') {
+            totalPendapatanLunas += (t.totalSell || 0);
+            totalModalLunas += itemModal;
+            totalKeuntungan += itemProfit;
+        }
 
         const safeCustomer = escapeHtml(t.customer || '');
         const safeItemName = escapeHtml(t.itemName || '');
         const safeDate = escapeHtml(t.date || '');
         const safeStatus = escapeHtml(t.status || '');
+        const modalCell = isSuperAdmin ? `Rp ${itemModal.toLocaleString()}` : '-';
 
         return `
             <tr class="border-b border-slate-200 text-xs">
                 <td class="py-2.5 pr-2">${index + 1}. ${safeDate} - <b>${safeCustomer}</b><br><span class="opacity-70">${safeItemName} (${t.qty}x)</span></td>
                 <td class="py-2.5 px-2 text-center">${safeStatus}</td>
-                <td class="py-2.5 px-2 text-right">Rp ${itemModal.toLocaleString()}</td>
+                <td class="py-2.5 px-2 text-right">${modalCell}</td>
                 <td class="py-2.5 pl-2 text-right font-bold">Rp ${(t.totalSell || 0).toLocaleString()}</td>
             </tr>`;
     }).join('');
     if(tbody) tbody.innerHTML = rows;
+
+    const monthExp = isSuperAdmin ? (expenseData || []).filter(e => e.date && getCurrentMonthKey(new Date(e.date.slice(0, 10) + 'T00:00:00')) === activeMonthSheet).reduce((s, e) => s + (Number(e.amount) || 0), 0) : 0;
+    const netProfitFinal = totalKeuntungan - monthExp;
 
     document.getElementById('pdf-doc-title').innerText = "REKAP LAPORAN KEUANGAN";
     updateInvoicePDFStatus('');
@@ -3019,10 +3124,10 @@ async function printMonthlyRecapPDF() {
     document.getElementById('inv-meta-customer').innerText = activeMonthSheet;
     document.getElementById('inv-meta-date').innerText = getLocalDateStr();
     document.getElementById('pdf-meta-id-wrap').style.display = "none";
-    document.getElementById('pdf-subtotal-row').innerHTML = `<span>Total Modal (HPP)</span><span id="inv-subtotal" class="font-medium">Rp ${totalModal.toLocaleString()}</span>`;
-    document.getElementById('pdf-total-label').innerText = "Keuntungan Bersih (Lunas)";
-    document.getElementById('inv-grand-total').innerText = 'Rp ' + totalKeuntungan.toLocaleString();
-    document.getElementById('pdf-footer-note').innerText = `Total Pendapatan Periode Ini: Rp ${totalPendapatan.toLocaleString()}`;
+    document.getElementById('pdf-subtotal-row').innerHTML = `<span>${isSuperAdmin ? 'Modal HPP + Beban (Lunas)' : 'Ringkasan Rekap'}</span><span id="inv-subtotal" class="font-medium">${isSuperAdmin ? 'Rp ' + (totalModalLunas + monthExp).toLocaleString() : list.length + ' transaksi'}</span>`;
+    document.getElementById('pdf-total-label').innerText = isSuperAdmin ? "Laba Bersih Final (Lunas)" : "Total Kas Masuk (Lunas)";
+    document.getElementById('inv-grand-total').innerText = 'Rp ' + (isSuperAdmin ? netProfitFinal : totalPendapatanLunas).toLocaleString();
+    document.getElementById('pdf-footer-note').innerText = `Total Kas Masuk Lunas Periode Ini: Rp ${totalPendapatanLunas.toLocaleString()}`;
 
     const fileName = `Rekap_Keuangan_${activeMonthSheet.replace(' ', '_')}.pdf`;
 
@@ -3223,6 +3328,20 @@ function updateDashboard() {
 
         totalExpense += (exp.amount || 0);
     });
+
+    // Sesuaikan Piutang & Kas Masuk terhadap pembayaran cicilan parsial invoice yang belum Lunas penuh
+    if (typeof invoiceData !== 'undefined' && Array.isArray(invoiceData)) {
+        invoiceData.forEach(inv => {
+            if (!inv || inv.status === 'Lunas' || !(Number(inv.paid_amount) > 0)) return;
+            const iDate = (inv.date || '').trim().slice(0, 10);
+            if (currentDashboardTimeFilter === 'today' && iDate !== todayStr) return;
+            if (currentDashboardTimeFilter === '7days' && (iDate < cutoff7Str || iDate > todayStr)) return;
+            if (currentDashboardTimeFilter === '30days' && (iDate < cutoff30Str || iDate > todayStr)) return;
+            const part = Math.min(Number(inv.paid_amount) || 0, Number(inv.total_amount) || 0, Piutang);
+            Piutang -= part;
+            Pendapatan += part;
+        });
+    }
 
     const NetProfitFinal = KeuntunganKotor - totalExpense;
     const isSuperAdmin = currentRole === 'super_admin';
@@ -4054,6 +4173,17 @@ async function saveBulkTransactions() {
         return showNotification("Validasi Gagal", "Mohon lengkapi tanggal, pelanggan, dan sumber agen.", "error");
     }
 
+    // Validasi & potong stok master sebelum simpan
+    const masterUpdates = [];
+    for (const it of checkedItems) {
+        const mItem = masterData.find(m => String(m.id) === String(it.id));
+        if (mItem && mItem.stock_qty !== undefined) {
+            if (mItem.stock_qty <= 0 || it.qty > mItem.stock_qty) {
+                return showNotification("Stok Kurang", `Stok ${mItem.name} tidak mencukupi (Tersisa: ${Math.max(0, mItem.stock_qty)} pcs).`, "warning");
+            }
+        }
+    }
+
     const parsedBulkDate = date ? new Date(date + 'T00:00:00') : new Date();
     const monthKey = (!isNaN(parsedBulkDate.getTime())) ? getCurrentMonthKey(parsedBulkDate) : (activeMonthSheet || getCurrentMonthKey(new Date()));
     if (!transactionData[monthKey]) transactionData[monthKey] = [];
@@ -4088,6 +4218,19 @@ async function saveBulkTransactions() {
     const dbTrxRows = [];
 
     checkedItems.forEach(it => {
+        const mItem = masterData.find(m => String(m.id) === String(it.id));
+        if (mItem && mItem.stock_qty !== undefined) {
+            mItem.stock_qty = Math.max(0, mItem.stock_qty - it.qty);
+            masterUpdates.push({ id: mItem.id, deltaQty: -it.qty, newStockQty: mItem.stock_qty });
+            if (typeof consumeMasterBatchesFefo === 'function') consumeMasterBatchesFefo(mItem.id, it.qty);
+            if (typeof recordStockMovement === 'function') {
+                recordStockMovement({
+                    masterId: mItem.id, itemName: it.name, deltaQty: -it.qty, afterQty: mItem.stock_qty,
+                    type: 'BULK_SALE', refNo: invNumber, notes: `Bulk Order ke ${customer}`
+                });
+            }
+        }
+
         const totalModalComputed = it.buy * it.qty;
         const totalSellComputed = it.sell * it.qty;
         const netProfitItem = (totalSellComputed - totalModalComputed) / it.qty;
@@ -4129,6 +4272,7 @@ async function saveBulkTransactions() {
     renderMonthTabs();
     updateDashboard();
     renderFinancialChart();
+    if (masterUpdates.length > 0 && typeof renderMaster === 'function') renderMaster();
     renderInvoicesTable();
     renderTransactionsForActiveSheet();
 
@@ -4137,6 +4281,7 @@ async function saveBulkTransactions() {
         type: 'INSERT_BULK_TRANSACTIONS',
         payload: {
             transactions: dbTrxRows,
+            masterUpdates,
             invoice: {
                 id: existingInv.id,
                 invoice_number: invNumber,
@@ -4149,6 +4294,13 @@ async function saveBulkTransactions() {
             }
         }
     }, async () => {
+        if (masterUpdates.length > 0) {
+            await Promise.all(masterUpdates.map(u =>
+                typeof syncMasterStockDeltaCloud === 'function'
+                    ? syncMasterStockDeltaCloud(u.id, u.deltaQty, u.newStockQty)
+                    : supabaseClient.from('master').update({ stock_qty: u.newStockQty }).eq('id', u.id)
+            ));
+        }
         if (dbTrxRows.length > 0) {
             const { data: insertedTrx, error: trxErr } = await supabaseClient.from('transactions').insert(dbTrxRows).select();
             if (trxErr) throw trxErr;
@@ -4226,6 +4378,7 @@ async function consolidateDailyInvoices() {
 
                 masterInvUpdates.push({
                     id: masterInv.id,
+                    invoice_number: masterInv.invoice_number,
                     total_amount: masterInv.total_amount,
                     status: masterInv.status
                 });
@@ -4255,14 +4408,17 @@ async function consolidateDailyInvoices() {
                     type: 'CONSOLIDATE_DAILY_INVOICES',
                     payload: { idsToDelete, masterInvUpdates }
                 }, async () => {
-                    if (idsToDelete.length > 0) {
-                        await supabaseClient.from('invoices').delete().in('id', idsToDelete);
+                    const cloudIdsToDelete = idsToDelete.filter(id => !String(id).startsWith('inv_'));
+                    if (cloudIdsToDelete.length > 0) {
+                        await supabaseClient.from('invoices').delete().in('id', cloudIdsToDelete);
                     }
                     for (const up of masterInvUpdates) {
+                        const matchCol = (up.id && !String(up.id).startsWith('inv_')) ? 'id' : 'invoice_number';
+                        const matchVal = matchCol === 'id' ? up.id : up.invoice_number;
                         await supabaseClient.from('invoices').update({
                             total_amount: up.total_amount,
                             status: up.status
-                        }).eq('id', up.id);
+                        }).eq(matchCol, matchVal);
                     }
                 });
             }
@@ -4271,5 +4427,212 @@ async function consolidateDailyInvoices() {
             showNotification("Berhasil", `Berhasil menggabungkan ${totalInvoicesToMerge} nota menjadi ${duplicateGroups.length} invoice harian terpadu!`, "success");
         }
     );
+}
+
+// =========================================================================
+// PEMBAYARAN CICILAN / PARSIAL INVOICE & PENCARIAN ARSIP SERVER
+// =========================================================================
+function openInvoicePaymentModal(invId) {
+    if (currentRole === 'view') return showNotification("Akses Ditolak", "Akun viewer tidak diizinkan mencatat pembayaran.", "error");
+    const inv = invoiceData.find(i => String(i.id) === String(invId));
+    if (!inv) return showNotification("Gagal", "Invoice tidak ditemukan.", "error");
+
+    const totalAmt = Number(inv.total_amount) || 0;
+    const paidAmt = inv.status === 'Lunas' ? totalAmt : (Number(inv.paid_amount) || 0);
+    const remAmt = Math.max(0, totalAmt - paidAmt);
+
+    document.getElementById('pay-inv-id').value = String(inv.id);
+    document.getElementById('pay-inv-number').innerText = inv.invoice_number || '-';
+    document.getElementById('pay-inv-cust').innerText = inv.customer_name || '-';
+    document.getElementById('pay-inv-total').innerText = 'Rp ' + totalAmt.toLocaleString('id-ID');
+    document.getElementById('pay-inv-paid').innerText = 'Rp ' + paidAmt.toLocaleString('id-ID');
+    document.getElementById('pay-inv-remaining').innerText = 'Rp ' + remAmt.toLocaleString('id-ID');
+
+    const amtInput = document.getElementById('pay-inv-amount');
+    if (amtInput) amtInput.value = remAmt > 0 ? remAmt.toLocaleString('id-ID') : '';
+    const dateInput = document.getElementById('pay-inv-date');
+    if (dateInput) dateInput.value = typeof getLocalDateStr === 'function' ? getLocalDateStr() : new Date().toISOString().slice(0, 10);
+    const noteInput = document.getElementById('pay-inv-notes');
+    if (noteInput) noteInput.value = '';
+
+    const histBody = document.getElementById('pay-inv-history-body');
+    if (histBody) {
+        const list = (typeof invoicePaymentsData !== 'undefined' ? invoicePaymentsData : [])
+            .filter(p => p.invoice_number === inv.invoice_number || String(p.invoice_id) === String(inv.id));
+        histBody.innerHTML = list.length === 0
+            ? `<tr><td colspan="4" class="p-3 text-center opacity-60">Belum ada riwayat cicilan tercatat untuk nota ini.</td></tr>`
+            : list.map(p => `
+                <tr class="hover:bg-slate-50/50">
+                    <td class="p-2 border border-inherit font-mono">${escapeHtml(p.date)}</td>
+                    <td class="p-2 border border-inherit font-bold text-emerald-600">Rp ${(Number(p.amount) || 0).toLocaleString('id-ID')}</td>
+                    <td class="p-2 border border-inherit">${escapeHtml(p.method || 'Transfer')}</td>
+                    <td class="p-2 border border-inherit opacity-80">${escapeHtml(p.notes || '-')}</td>
+                </tr>`).join('');
+    }
+
+    openModalById('modal-invoice-payment');
+}
+
+function closeInvoicePaymentModal() {
+    closeModalById('modal-invoice-payment');
+}
+
+async function saveInvoicePayment(e) {
+    if (e) e.preventDefault();
+    if (currentRole === 'view') return showNotification("Akses Ditolak", "Akun viewer tidak diizinkan.", "error");
+
+    const invId = document.getElementById('pay-inv-id')?.value;
+    const inv = invoiceData.find(i => String(i.id) === String(invId));
+    if (!inv) return showNotification("Gagal", "Invoice tidak ditemukan.", "error");
+
+    const amount = getCleanNumber('pay-inv-amount');
+    const date = document.getElementById('pay-inv-date')?.value || getLocalDateStr();
+    const method = document.getElementById('pay-inv-method')?.value || 'Transfer';
+    const notes = document.getElementById('pay-inv-notes')?.value.trim() || '-';
+
+    if (amount <= 0) {
+        return showNotification("Validasi Gagal", "Nominal pembayaran harus lebih dari Rp 0.", "warning");
+    }
+
+    const totalAmt = Number(inv.total_amount) || 0;
+    const prevPaid = inv.status === 'Lunas' ? totalAmt : (Number(inv.paid_amount) || 0);
+    const newPaid = Math.min(totalAmt, prevPaid + amount);
+    const newStatus = newPaid >= totalAmt ? 'Lunas' : 'Sebagian';
+
+    inv.paid_amount = newPaid;
+    inv.status = newStatus;
+
+    const payRec = {
+        id: 'pay_' + Date.now(),
+        invoice_id: (!String(inv.id).startsWith('inv_')) ? Number(inv.id) : null,
+        invoice_number: inv.invoice_number,
+        customer_name: inv.customer_name,
+        date,
+        amount,
+        method,
+        notes,
+        operator: currentUser || 'system'
+    };
+    if (typeof invoicePaymentsData !== 'undefined' && Array.isArray(invoicePaymentsData)) {
+        invoicePaymentsData.unshift(payRec);
+    }
+
+    if (newStatus === 'Lunas') {
+        getAllTransactions().forEach(t => {
+            const isMatch = (t.customer === inv.customer_name && t.date === inv.date) || (inv.invoice_number && t.notes && t.notes.includes(inv.invoice_number));
+            if (isMatch && t.status !== 'Lunas') t.status = 'Lunas';
+        });
+    }
+
+    saveCacheToLocal();
+    renderInvoicesTable();
+    renderTransactionsForActiveSheet();
+    updateDashboard();
+    renderFinancialChart();
+    if (typeof renderCustomer === 'function') renderCustomer();
+    closeInvoicePaymentModal();
+
+    logAuditActivity(
+        newStatus === 'Lunas' ? 'INVOICE_PAID' : 'INVOICE_PARTIAL_PAY',
+        inv.invoice_number,
+        `Pembayaran ${method} Rp ${amount.toLocaleString('id-ID')} (${newStatus} • Total terbayar Rp ${newPaid.toLocaleString('id-ID')})`
+    );
+    showNotification("Sukses", newStatus === 'Lunas' ? `Invoice ${inv.invoice_number} resmi LUNAS!` : `Cicilan Rp ${amount.toLocaleString('id-ID')} tercatat!`, "success");
+
+    const cloudPay = {
+        invoice_id: payRec.invoice_id,
+        invoice_number: inv.invoice_number,
+        customer_name: inv.customer_name,
+        date,
+        amount,
+        method,
+        notes,
+        operator: payRec.operator
+    };
+    dispatchMutation({
+        type: 'UPDATE_INVOICE_PAYMENT',
+        payload: {
+            invId: inv.id,
+            invoiceNumber: inv.invoice_number,
+            status: newStatus,
+            paidAmount: newPaid,
+            paymentRecord: cloudPay,
+            customerName: inv.customer_name,
+            date: inv.date
+        }
+    }, async () => {
+        try { await supabaseClient.from('invoice_payments').insert([cloudPay]); } catch (err) {}
+        const matchCol = (inv.id && !String(inv.id).startsWith('inv_')) ? 'id' : 'invoice_number';
+        const matchVal = matchCol === 'id' ? inv.id : inv.invoice_number;
+        const { error } = await supabaseClient.from('invoices').update({ status: newStatus, paid_amount: newPaid }).eq(matchCol, matchVal);
+        if (error) await supabaseClient.from('invoices').update({ status: newStatus }).eq(matchCol, matchVal);
+        if (newStatus === 'Lunas') {
+            await supabaseClient.from('transactions').update({ status: 'Lunas' }).eq('customer', inv.customer_name).eq('date', inv.date);
+        }
+    });
+}
+
+let _serverArchivePage = 1;
+function openServerArchiveSearchModal() {
+    _serverArchivePage = 1;
+    const inp = document.getElementById('server-archive-query');
+    if (inp) inp.value = document.getElementById('quick-search')?.value || '';
+    openModalById('modal-server-archive');
+    runServerArchiveSearch(1);
+}
+
+function closeServerArchiveSearchModal() {
+    closeModalById('modal-server-archive');
+}
+
+async function runServerArchiveSearch(page = 1) {
+    _serverArchivePage = Math.max(1, page);
+    const q = document.getElementById('server-archive-query')?.value || '';
+    const mk = document.getElementById('server-archive-month')?.value || 'all';
+    const tbody = document.getElementById('server-archive-body');
+    const infoEl = document.getElementById('server-archive-info');
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center opacity-70"><i class="fa-solid fa-circle-notch fa-spin mr-1"></i> Mengambil data terpaginasi dari server...</td></tr>`;
+
+    if (typeof fetchServerPaginatedTransactions !== 'function') {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-500">Gateway server pagination tidak tersedia.</td></tr>`;
+        return;
+    }
+
+    const res = await fetchServerPaginatedTransactions({ page: _serverArchivePage, pageSize: 25, monthKey: mk, search: q });
+    if (!res || !res.success) {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-4 text-center text-rose-500">Gagal memuat dari server: ${escapeHtml(res?.error || 'Offline')}</td></tr>`;
+        return;
+    }
+
+    if (infoEl) {
+        infoEl.innerText = `Halaman ${res.page} / ${Math.max(1, res.totalPages || 1)} (${res.totalCount} total transaksi)`;
+    }
+
+    if (!res.data || res.data.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center opacity-60">Tidak ada transaksi cocok di arsip server.</td></tr>`;
+        return;
+    }
+
+    const isSuperAdmin = currentRole === 'super_admin';
+    tbody.innerHTML = res.data.map(t => `
+        <tr class="hover:bg-slate-50/50">
+            <td class="p-2 border border-inherit font-mono text-[11px]">${escapeHtml(t.date)}<span class="block text-[10px] opacity-60">${escapeHtml(t.monthKey || '')}</span></td>
+            <td class="p-2 border border-inherit font-semibold">${escapeHtml(t.customer)}</td>
+            <td class="p-2 border border-inherit">${escapeHtml(t.itemName)} <span class="text-[10px] opacity-60">(${t.qty}x)</span></td>
+            <td class="p-2 border border-inherit font-mono text-right">Rp ${(Number(t.totalSell) || 0).toLocaleString('id-ID')}</td>
+            <td class="p-2 border border-inherit text-center">${escapeHtml(t.status)}</td>
+            <td class="p-2 border border-inherit font-mono text-right">${isSuperAdmin ? 'Rp ' + (Number(t.profit) || 0).toLocaleString('id-ID') : '-'}</td>
+        </tr>`).join('');
+}
+
+if (typeof window !== 'undefined') {
+    window.getInvoiceRemainingAmount = getInvoiceRemainingAmount;
+    window.openInvoicePaymentModal = openInvoicePaymentModal;
+    window.closeInvoicePaymentModal = closeInvoicePaymentModal;
+    window.saveInvoicePayment = saveInvoicePayment;
+    window.openServerArchiveSearchModal = openServerArchiveSearchModal;
+    window.closeServerArchiveSearchModal = closeServerArchiveSearchModal;
+    window.runServerArchiveSearch = runServerArchiveSearch;
 }
 

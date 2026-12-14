@@ -460,6 +460,11 @@ async function startScannerCamera() {
     stopScannerMediaStream();
 
     try {
+        if (!('BarcodeDetector' in window)) {
+            if (statusEl) statusEl.innerText = "Pemindai kamera otomatis belum didukung di browser ini (Safari/iOS). Ketik kode barcode di bawah:";
+            document.getElementById('scanner-manual-code')?.focus();
+            return;
+        }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             if (statusEl) statusEl.innerText = "Kamera tidak didukung oleh browser ini. Gunakan input manual di bawah.";
             return;

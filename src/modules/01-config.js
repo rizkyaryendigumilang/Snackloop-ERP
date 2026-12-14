@@ -21,6 +21,10 @@ let invoiceData = [];
 let priceHistoryData = []; 
 let returnData = [];
 let auditLogData = [];
+let stockMovementsData = [];
+let purchaseOrderData = [];
+let invoicePaymentsData = [];
+let masterBatchesData = [];
 let currentAuditActionFilter = 'all';
 let currentAuditSearchKeyword = '';
 let currentReturnStatusFilter = 'all';
@@ -81,6 +85,10 @@ window.SnackLoop = {
         priceHistoryData,
         returnData,
         auditLogData,
+        stockMovementsData,
+        purchaseOrderData,
+        invoicePaymentsData,
+        masterBatchesData,
         activeMonthSheet,
         activeTransactionYear,
         activeInvoiceMonthSheet,
@@ -111,6 +119,10 @@ window.SnackLoop = {
         getExpenses: () => expenseData,
         getInvoices: () => invoiceData,
         getJastip: () => (typeof jastipData !== 'undefined' ? jastipData : []),
+        getStockMovements: () => stockMovementsData,
+        getPurchaseOrders: () => purchaseOrderData,
+        getInvoicePayments: () => invoicePaymentsData,
+        getMasterBatches: () => masterBatchesData,
         findProductById: (id) => masterData.find(m => m.id === Number(id)),
         findBatchById: (id) => repackData.find(r => r.id === String(id)),
         updateProductStock: (id, newStock) => {

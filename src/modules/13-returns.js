@@ -524,7 +524,9 @@ function confirmDeleteReturn(returnId) {
                 supabaseClient.from('transactions').delete().ilike('notes', `%${item.return_code}%`).then(() => {}).catch(() => {});
             }
             if (item.action_type === 'beban_rusak' && item.item_name) {
-                supabaseClient.from('expenses').delete().eq('date', item.date).ilike('description', `%Kerugian Retur Rusak: ${item.item_name}%`).then(() => {}).catch(() => {});
+                supabaseClient.from('expenses').delete().eq('date', item.date).ilike('description', `%Kerugian Retur Rusak: ${item.item_name}%`)
+                    .then(r => (r.error ? supabaseClient.from('expenses').delete().eq('date', item.date).ilike('notes', `%Kerugian Retur Rusak: ${item.item_name}%`) : r))
+                    .catch(() => {});
             }
             if (invSync && typeof syncDailyInvoiceCloud === 'function') {
                 syncDailyInvoiceCloud(invSync).catch(() => {});

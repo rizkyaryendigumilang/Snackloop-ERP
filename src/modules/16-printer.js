@@ -39,7 +39,10 @@ function printThermalReceipt(receiptData, format = 'thermal58') {
 
     const extraCost = receiptData.extraCost || 0;
     const grandTotal = receiptData.grandTotal || (subtotal + extraCost);
-    const statusBayar = receiptData.status === 'Lunas' ? 'LUNAS (SELESAI)' : 'TEMPO / BELUM LUNAS';
+    const paidAmount = Number(receiptData.paidAmount) || 0;
+    const remainingAmount = Math.max(0, grandTotal - paidAmount);
+    const isPartialPaid = receiptData.status !== 'Lunas' && paidAmount > 0;
+    const statusBayar = receiptData.status === 'Lunas' ? 'LUNAS (SELESAI)' : (isPartialPaid ? 'CICILAN / SEBAGIAN' : 'TEMPO / BELUM LUNAS');
 
     const htmlContent = `
         <!DOCTYPE html>
@@ -143,6 +146,15 @@ function printThermalReceipt(receiptData, format = 'thermal58') {
                     <span>Kembalian:</span>
                     <span>Rp ${Number(receiptData.changeDue || 0).toLocaleString('id-ID')}</span>
                 </div>` : ''}
+                ${isPartialPaid ? `
+                <div class="flex-between" style="margin-top: 3px;">
+                    <span>Sudah Dibayar:</span>
+                    <span>Rp ${paidAmount.toLocaleString('id-ID')}</span>
+                </div>
+                <div class="flex-between bold" style="margin-top: 2px;">
+                    <span>Sisa Tagihan:</span>
+                    <span>Rp ${remainingAmount.toLocaleString('id-ID')}</span>
+                </div>` : ''}
             </div>
 
             ${bankInfo ? `
@@ -245,10 +257,75 @@ function printThermalReceiptFromInvoice(inv, format) {
         customer: inv.customer_name,
         operator: currentUser || 'Kasir',
         status: inv.status,
+        paidAmount: Number(inv.paid_amount) || 0,
         items: items,
         extraCost: 0,
         grandTotal: inv.total_amount
     }, format);
+}
+
+function buildThermalReceiptText(receiptData) {
+    const bizName = (appSettings?.businessName || 'SNACKLOOP ERP').toUpperCase();
+    const lines = [
+        bizName,
+        appSettings?.businessAddress ? `${appSettings.businessAddress}` : '',
+        '--------------------------------',
+        `No. Nota : ${receiptData.noNota || '-'}`,
+        `Tanggal  : ${receiptData.date || '-'}`,
+        `Pelanggan: ${receiptData.customer || 'Pelanggan'}`,
+        `Status   : ${receiptData.status === 'Lunas' ? 'LUNAS' : (receiptData.paidAmount > 0 ? 'SEBAGIAN' : 'TEMPO')}`,
+        '--------------------------------'
+    ].filter(Boolean);
+
+    (receiptData.items || []).forEach(it => {
+        const sub = (Number(it.qty) || 0) * (Number(it.sell) || 0);
+        lines.push(`${it.name}`);
+        lines.push(`  ${it.qty} x ${Number(it.sell).toLocaleString('id-ID')} = Rp ${sub.toLocaleString('id-ID')}`);
+    });
+
+    const grandTotal = Number(receiptData.grandTotal) || 0;
+    const paid = Number(receiptData.paidAmount) || 0;
+    lines.push('--------------------------------');
+    lines.push(`TOTAL    : Rp ${grandTotal.toLocaleString('id-ID')}`);
+    if (receiptData.status !== 'Lunas' && paid > 0) {
+        lines.push(`TERBAYAR : Rp ${paid.toLocaleString('id-ID')}`);
+        lines.push(`SISA     : Rp ${Math.max(0, grandTotal - paid).toLocaleString('id-ID')}`);
+    }
+    if (appSettings?.bankAccount) lines.push(`Transfer : ${appSettings.bankAccount}`);
+    lines.push('*** TERIMA KASIH ***');
+    return lines.join('\n');
+}
+
+async function copyReceiptFromInvoice(invNumber) {
+    const inv = (typeof invoiceData !== 'undefined' ? invoiceData : []).find(i => i.invoice_number === invNumber);
+    if (!inv) return showNotification("Gagal", "Invoice tidak ditemukan.", "error");
+    const foundTrx = typeof getAllTransactions === 'function'
+        ? getAllTransactions().filter(t => t.date === inv.date && t.customer === inv.customer_name)
+        : [];
+    const items = foundTrx.length > 0
+        ? foundTrx.map(t => ({ name: t.itemName, qty: t.qty, sell: t.sell }))
+        : [{ name: 'Pembelian Produk SnackLoop', qty: 1, sell: inv.total_amount }];
+
+    const text = buildThermalReceiptText({
+        noNota: inv.invoice_number,
+        date: inv.date,
+        customer: inv.customer_name,
+        status: inv.status,
+        paidAmount: Number(inv.paid_amount) || 0,
+        items,
+        grandTotal: inv.total_amount
+    });
+    try {
+        if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(text);
+        showNotification("Struk Disalin", "Teks struk 58mm siap ditempel ke RawBT atau WhatsApp!", "success");
+    } catch (err) {
+        showNotification("Gagal Salin", "Clipboard tidak diizinkan oleh browser.", "warning");
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.buildThermalReceiptText = buildThermalReceiptText;
+    window.copyReceiptFromInvoice = copyReceiptFromInvoice;
 }
 
 function testThermalPrintFromSettings() {

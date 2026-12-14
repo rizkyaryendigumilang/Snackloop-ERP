@@ -250,6 +250,9 @@ CREATE POLICY "Allow user update via admin or service role"
 -- -------------------------------------------------------------------------
 -- 3. KEBIJAKAN TABEL TRANSACTIONS & INVOICES (PENJUALAN & NOTA KASIR)
 -- Kasir dan staff dapat membaca dan menulis transaksi penjualan.
+-- shortcut: Policy operasional USING(true) dipertahankan sementara sampai login
+-- custom `users` dimigrasi ke Supabase Auth JWT (`auth.uid()`), karena
+-- mengunci auth.jwt() sekarang akan memblokir sesi anon pasca `verify_user_login`.
 -- -------------------------------------------------------------------------
 DROP POLICY IF EXISTS "Allow all transactions select" ON transactions;
 CREATE POLICY "Allow all transactions select"

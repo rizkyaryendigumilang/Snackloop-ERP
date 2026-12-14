@@ -142,7 +142,7 @@ function renderReportPnL(data) {
 
     // Stat Cards
     document.getElementById('rep-pnl-revenue').innerText = "Rp " + totalRev.toLocaleString('id-ID');
-    document.getElementById('rep-pnl-revenue-sub').innerText = `${data.transactions.length} transaksi (${paidRev > 0 ? Math.round((paidRev / totalRev) * 100) : 0}% lunas)`;
+    document.getElementById('rep-pnl-revenue-sub').innerText = `${data.transactions.length} transaksi • Akrual (Kas Lunas: Rp ${paidRev.toLocaleString('id-ID')})`;
     document.getElementById('rep-pnl-cogs').innerText = "Rp " + totalCOGS.toLocaleString('id-ID');
     document.getElementById('rep-pnl-gross').innerText = "Rp " + grossProfit.toLocaleString('id-ID');
     document.getElementById('rep-pnl-gross-margin').innerText = `Margin Kotor: ${grossMargin.toFixed(1)}%`;
@@ -366,10 +366,8 @@ function renderReportReceivables(data) {
     }
 
     tbody.innerHTML = list.map(item => {
-        const cleanPhone = typeof normalizeWaPhone === 'function'
-            ? normalizeWaPhone(item.phone)
-            : (item.phone || '').replace(/[^0-9]/g, '').replace(/^0/, '62');
-        const waBtn = cleanPhone && cleanPhone !== '-' ? `
+        const cleanPhone = normalizeWaPhone(item.phone);
+        const waBtn = cleanPhone ? `
             <button onclick="sendReportWhatsApp('${cleanPhone}', decodeURIComponent('${encodeURIComponent(item.name || '').replace(/'/g, "%27")}'), ${item.total}, ${item.count})" class="theme-input px-2.5 py-1 rounded-lg border text-xs font-semibold hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-300 transition flex items-center gap-1 mx-auto">
                 <i class="fa-brands fa-whatsapp text-emerald-600"></i> Pengingat WA
             </button>
@@ -389,9 +387,7 @@ function renderReportReceivables(data) {
 }
 
 function sendReportWhatsApp(phone, custName, amount, count) {
-    const formattedPhone = typeof normalizeWaPhone === 'function'
-        ? normalizeWaPhone(phone)
-        : String(phone || '').replace(/\D/g, '').replace(/^0/, '62');
+    const formattedPhone = normalizeWaPhone(phone);
     const message = encodeURIComponent(
         `Halo ${custName},\n\nKami dari SnackLoop ERP ingin mengonfirmasi bahwa terdapat ${count} nota transaksi yang belum lunas dengan total sebesar Rp ${amount.toLocaleString('id-ID')}.\n\nMohon informasi estimasi pembayarannya ya. Terima kasih banyak atas kerjasamanya!`
     );

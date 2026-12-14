@@ -3,7 +3,11 @@ async function renderUsers() {
     const tbody = document.getElementById('user-table-body');
     if(!tbody) return;
     const rows = userData.map((u) => {
-        const deleteBtn = u.username === 'admin' ? `<span class="text-xs opacity-40 font-semibold text-indigo-500">Utama</span>` : `<button onclick="confirmDeleteUser(${u.id})" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold"><i class="fa-solid fa-trash mr-1"></i> Hapus</button>`;
+        const safeUserParam = escapeHtml(u.username || '').replace(/'/g, "\\'");
+        const resetBtn = `<button onclick="openAdminResetPasswordModal(${u.id}, '${safeUserParam}')" class="bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold mr-1" title="Reset Password Akun"><i class="fa-solid fa-key mr-1"></i> Reset Sandi</button>`;
+        const deleteBtn = u.username === 'admin'
+            ? `${resetBtn}<span class="text-xs opacity-40 font-semibold text-indigo-500 ml-1">Utama</span>`
+            : `${resetBtn}<button onclick="confirmDeleteUser(${u.id})" class="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold"><i class="fa-solid fa-trash mr-1"></i> Hapus</button>`;
         
         let roleBadge = `<span class="px-2 py-0.5 rounded text-[11px] font-medium border theme-input text-slate-600 dark:text-slate-400">Viewer</span>`;
         if (u.role === 'super_admin') {
@@ -125,6 +129,10 @@ function backupDataJSON() {
         priceHistoryData: (typeof priceHistoryData !== 'undefined' && Array.isArray(priceHistoryData)) ? priceHistoryData : [],
         returnData: typeof returnData !== 'undefined' ? returnData : [],
         jastipData: jData,
+        stockMovementsData: typeof stockMovementsData !== 'undefined' ? stockMovementsData : [],
+        purchaseOrderData: typeof purchaseOrderData !== 'undefined' ? purchaseOrderData : [],
+        invoicePaymentsData: typeof invoicePaymentsData !== 'undefined' ? invoicePaymentsData : [],
+        masterBatchesData: typeof masterBatchesData !== 'undefined' ? masterBatchesData : [],
         auditLogData: typeof auditLogData !== 'undefined' ? auditLogData : []
     };
 
@@ -508,7 +516,58 @@ function renderAutoSyncStatusUI() {
     `;
 }
 
+function openAdminResetPasswordModal(userId, username) {
+    if (currentRole !== 'super_admin') return showNotification("Akses Ditolak", "Hanya Super Admin yang berhak mereset password.", "error");
+    const idEl = document.getElementById('admin-reset-uid');
+    const nameEl = document.getElementById('admin-reset-username');
+    const passEl = document.getElementById('admin-reset-newpass');
+    if (idEl) idEl.value = String(userId);
+    if (nameEl) nameEl.innerText = username || `User #${userId}`;
+    if (passEl) passEl.value = '';
+    openModalById('modal-admin-reset-password');
+    if (passEl) setTimeout(() => passEl.focus(), 100);
+}
+
+function closeAdminResetPasswordModal() {
+    closeModalById('modal-admin-reset-password');
+}
+
+async function submitAdminResetPassword(e) {
+    if (e) e.preventDefault();
+    if (currentRole !== 'super_admin') return showNotification("Akses Ditolak", "Hanya Super Admin.", "error");
+    const uid = Number(document.getElementById('admin-reset-uid')?.value);
+    const uname = document.getElementById('admin-reset-username')?.innerText || '';
+    const newPass = document.getElementById('admin-reset-newpass')?.value.trim() || '';
+    if (!uid || newPass.length < 6) {
+        return showNotification("Validasi Gagal", "Password baru minimal 6 karakter.", "warning");
+    }
+
+    const hashed = await hashPassword(newPass);
+    let done = false;
+    try {
+        const { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('admin_reset_user_password', {
+            p_admin_username: currentUser || 'admin',
+            p_target_id: uid,
+            p_new_password_hash: hashed,
+            p_new_raw_password: newPass
+        });
+        if (!rpcErr && rpcRes && rpcRes.success) done = true;
+    } catch (err) {}
+
+    if (!done) {
+        const { error } = await supabaseClient.from('users').update({ password: hashed }).eq('id', uid);
+        if (error) return showNotification("Gagal", error.message, "error");
+    }
+
+    logAuditActivity('USER_PASSWORD_RESET', uname, `Super Admin mereset kata sandi akun ${uname}`);
+    closeAdminResetPasswordModal();
+    showNotification("Sukses", `Kata sandi untuk ${uname} berhasil direset!`, "success");
+}
+
 if (typeof window !== 'undefined') {
+    window.openAdminResetPasswordModal = openAdminResetPasswordModal;
+    window.closeAdminResetPasswordModal = closeAdminResetPasswordModal;
+    window.submitAdminResetPassword = submitAdminResetPassword;
     window.backupDataJSON = backupDataJSON;
     window.restoreDataJSON = restoreDataJSON;
     window.exportTransactionsCSV = exportTransactionsCSV;

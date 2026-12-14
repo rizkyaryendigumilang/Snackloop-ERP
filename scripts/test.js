@@ -1400,6 +1400,378 @@ runTest('Verify Number Flow Architecture, Accessibility, Rolling Ribbons & Forma
     process.exitCode = 1;
   }
 
+  // TEST 28: Verify Audit Bug Fixes (Edit Trx, ExtraCost Profit, Bulk Stock, Tempo Invoice, Master RBAC & Outbox Batching)
+  totalTests++;
+  process.stdout.write(`TEST ${totalTests}: Verify Audit Bug Fixes (Edit Trx, ExtraCost Profit, Bulk Stock, Tempo Invoice, Master RBAC & Outbox Batching) ... `);
+  try {
+    const assert = require('assert');
+    const vm = require('vm');
+    const uiUtilsCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '03-ui-utils.js'), 'utf8');
+    const outboxCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '04-outbox.js'), 'utf8');
+    const masterCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '09-master.js'), 'utf8');
+    const trxCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '11-transactions.js'), 'utf8');
+    const backendSql = fs.readFileSync(path.join(rootDir, 'database', 'backend_audit_improvements.sql'), 'utf8');
+    const swCode = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+
+    // 1. SQL p_role masking & SW cache bump
+    assert.strictEqual(backendSql.includes('p_role TEXT DEFAULT'), true, 'get_transactions_paginated must accept p_role');
+    assert.strictEqual(backendSql.includes('CASE WHEN v_is_super_admin THEN t.buy_price ELSE 0 END'), true, 'SQL must mask buy_price for non-super_admin');
+    assert.strictEqual(/snackloop-cache-v(3[89]|[4-9]\d)/.test(swCode), true, 'sw.js must bump cache version >= v38');
+
+    // 2. Profit invariance on POS row with extraCost + recorded profitPerItem (no double subtraction)
+    const profitSandbox = {
+      masterData: [], repackData: [], window: {},
+      document: { getElementById: () => null, addEventListener: () => {}, body: { appendChild() {} }, createElement: () => ({ classList: { add() {}, remove() {} }, appendChild() {} }) }
+    };
+    vm.createContext(profitSandbox);
+    vm.runInContext(uiUtilsCode, profitSandbox);
+    const posTrxWithOngkir = {
+      qty: 2, buy: 50000, sell: 65000, extraCost: 10000,
+      totalModal: 110000, totalSell: 130000, profitPerItem: 10000, status: 'Lunas'
+    };
+    assert.strictEqual(profitSandbox.getEffectiveTrxProfit(posTrxWithOngkir), 20000, 'POS extraCost must NOT be subtracted twice');
+
+    // 3. Master RBAC runtime check (admin_gudang allowed, staff_rekap/view denied)
+    const masterSandbox = {
+      currentRole: 'admin_gudang', masterData: [], transactionData: {}, customerData: [], window: {},
+      document: { getElementById: () => null, addEventListener: () => {} },
+      getCleanNumber: () => 0, showNotification: () => {}, openModalById: () => {}, closeModalById: () => {}
+    };
+    vm.createContext(masterSandbox);
+    vm.runInContext(masterCode, masterSandbox);
+    assert.strictEqual(masterSandbox.canManageMasterProducts(), true, 'admin_gudang must manage master products');
+    masterSandbox.currentRole = 'super_admin';
+    assert.strictEqual(masterSandbox.canManageMasterProducts(), true, 'super_admin must manage master products');
+    masterSandbox.currentRole = 'staff_rekap';
+    assert.strictEqual(masterSandbox.canManageMasterProducts(), false, 'staff_rekap must NOT manage master products');
+    masterSandbox.currentRole = 'view';
+    assert.strictEqual(masterSandbox.canManageMasterProducts(), false, 'view must NOT manage master products');
+
+    // 4. Runtime check for saveEditTrx (no invSync ReferenceError, no qty^2 profit, adjusts master stock)
+    //    & saveBulkTransactions (oversell guard + stock deduction) & markInvoiceAsPaid (updates Tempo)
+    const domValues = {
+      'edit-trx-id': '501',
+      'edit-trx-old-month': 'Nov 2026',
+      'edit-trx-date': '2026-11-20',
+      'edit-trx-customer': 'Mba Ajo',
+      'edit-trx-source': 'Agen',
+      'edit-trx-item': 'Keripik',
+      'edit-trx-qty': '3',
+      'edit-trx-buy': '10.000',
+      'edit-trx-sell': '15.000',
+      'edit-trx-extracost': '5.000',
+      'edit-trx-extracost-note': 'Ongkir',
+      'edit-trx-status': 'Lunas',
+      'edit-trx-notes': 'Update',
+      'bulk-date': '2026-11-21',
+      'bulk-customer': 'Budi',
+      'bulk-status': 'Tempo'
+    };
+    const notifications = [];
+    const dispatches = [];
+    const makeEl = (id) => ({
+      value: domValues[id] || '',
+      classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+      addEventListener: () => {},
+      selectedIndex: 0,
+      options: [{ text: 'Agen', getAttribute: () => 'Agen' }]
+    });
+    const getTestEl = (id) => (id in domValues || id === 'bulk-agent' ? makeEl(id) : null);
+    const trxSandbox = {
+      console, Promise, Array, Object, String, Number, Boolean, Date, Math, Set, Map, JSON, parseInt, parseFloat, isNaN,
+      MONTH_NAMES: ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'],
+      currentRole: 'super_admin',
+      activeMonthSheet: 'Nov 2026',
+      masterData: [{ id: 10, name: 'Keripik', source: 'Agen', buy: 10000, sell: 15000, stock_qty: 10 }],
+      repackData: [],
+      invoiceData: [{ id: 701, invoice_number: 'INV-20261120', date: '2026-11-20', customer_name: 'Mba Ajo', total_amount: 15000, status: 'Tempo' }],
+      transactionData: {
+        'Nov 2026': [{ id: 501, monthKey: 'Nov 2026', date: '2026-11-20', customer: 'Mba Ajo', source: 'Agen', itemName: 'Keripik', qty: 1, buy: 10000, sell: 15000, totalModal: 10000, totalSell: 15000, extraCost: 0, status: 'Tempo', profitPerItem: 5000 }]
+      },
+      expenseData: [], auditLogData: [],
+      bulkOrderMasterCache: [{ id: 10, name: 'Keripik', buy: 10000, sell: 15000, qty: 2, checked: true }],
+      window: { addEventListener: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: { getElementById: getTestEl, addEventListener: () => {}, querySelectorAll: () => [], body: { appendChild() {} }, createElement: () => makeEl('') },
+      getCleanNumber: (id) => Number(String(domValues[id] || '0').replace(/\./g, '')) || 0,
+      getCurrentMonthKey: (d) => `Nov ${d.getFullYear()}`,
+      getAllTransactions: () => Object.values(trxSandbox.transactionData).flat(),
+      generateInvoiceNumber: () => 'INV-20261121-BULK',
+      showNotification: (t, m, kind) => notifications.push({ t, m, kind }),
+      logAuditActivity: () => {},
+      saveCacheToLocal: () => {},
+      renderMonthTabs: () => {},
+      renderTransactionsForActiveSheet: () => {},
+      renderInvoicesTable: () => {},
+      updateDashboard: () => {},
+      renderFinancialChart: () => {},
+      renderMaster: () => {},
+      renderCustomer: () => {},
+      dispatchMutation: (item) => { dispatches.push(item); },
+      supabaseClient: { from: () => ({ update: () => ({ eq: () => Promise.resolve({ error: null }) }) }) }
+    };
+    vm.createContext(trxSandbox);
+    vm.runInContext(uiUtilsCode + '\n' + trxCode, trxSandbox);
+    vm.runInContext("bulkOrderMasterCache = [{ id: 10, name: 'Keripik', buy: 10000, sell: 15000, qty: 2, checked: true }];", trxSandbox);
+    ['renderMonthTabs', 'renderTransactionsForActiveSheet', 'renderInvoicesTable', 'updateDashboard', 'renderFinancialChart', 'renderMaster', 'renderCustomer', 'renderArAgingTableOnly', 'logAuditActivity', 'closeModalById'].forEach(fn => {
+      trxSandbox[fn] = () => {};
+    });
+    trxSandbox.showNotification = (t, m, kind) => notifications.push({ t, m, kind });
+
+    await trxSandbox.saveEditTrx();
+    const edited = trxSandbox.transactionData['Nov 2026'].find(t => t.id === 501);
+    assert.strictEqual(edited.totalModal, 35000, 'saveEditTrx totalModal must be 3*10000 + 5000 = 35000');
+    assert.strictEqual(edited.totalSell, 45000, 'saveEditTrx totalSell must be 45000');
+    assert.strictEqual(Math.round(edited.profitPerItem * 3), 10000, 'saveEditTrx profit must NOT multiply by qty^2');
+    assert.strictEqual(trxSandbox.masterData[0].stock_qty, 8, 'saveEditTrx must deduct master stock delta (10 + 1 - 3 = 8)');
+    const editDispatch = dispatches.find(d => d.type === 'UPDATE_TRANSACTION');
+    assert.strictEqual(Boolean(editDispatch && editDispatch.payload.invSync), true, 'saveEditTrx must include invSync');
+    assert.strictEqual(editDispatch.payload.profit, 10000, 'saveEditTrx cloud profit must be net total 10000');
+
+    // markInvoiceAsPaid must settle 'Tempo' rows
+    trxSandbox.transactionData['Nov 2026'].push({ id: 502, date: '2026-11-20', customer: 'Mba Ajo', status: 'Tempo', notes: 'Invoice: INV-20261120', totalSell: 15000, totalModal: 10000 });
+    await trxSandbox.markInvoiceAsPaid(701, 'Mba Ajo');
+    assert.strictEqual(trxSandbox.transactionData['Nov 2026'].find(t => t.id === 502).status, 'Lunas', 'markInvoiceAsPaid must mark Tempo transaction as Lunas');
+
+    // saveBulkTransactions must deduct stock and block oversell
+    await trxSandbox.saveBulkTransactions();
+    assert.strictEqual(trxSandbox.masterData[0].stock_qty, 6, 'saveBulkTransactions must deduct master stock (8 - 2 = 6)');
+    const bulkDispatch = dispatches.find(d => d.type === 'INSERT_BULK_TRANSACTIONS');
+    assert.strictEqual(bulkDispatch.payload.masterUpdates[0].newStockQty, 6, 'INSERT_BULK_TRANSACTIONS must enqueue masterUpdates');
+
+    vm.runInContext("bulkOrderMasterCache[0].qty = 99;", trxSandbox);
+    await trxSandbox.saveBulkTransactions();
+    assert.strictEqual(notifications.some(n => n.t === 'Stok Kurang'), true, 'saveBulkTransactions must reject qty > stock_qty');
+
+    // 5. syncBatchedItems must handle masterUpdate, synthetic trx_ skip, masterRestore & invSync
+    const batchCalls = [];
+    const mkBatchChain = (tbl, op, payload) => ({
+      eq(col, val) { batchCalls.push({ tbl, op, payload, eq: [col, val] }); return Promise.resolve({ data: [], error: null }); },
+      in(col, vals) { batchCalls.push({ tbl, op, in: [col, vals] }); return Promise.resolve({ data: [], error: null }); },
+      select() { batchCalls.push({ tbl, op, payload }); return Promise.resolve({ data: [], error: null }); }
+    });
+    const batchSandbox = {
+      console, Promise, Array, Object, String, Number, Boolean, Date, Math, Set, Map, JSON,
+      setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
+      navigator: { onLine: true }, window: { addEventListener: () => {} },
+      document: { addEventListener: () => {}, getElementById: () => null },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      invoiceData: [], transactionData: {}, repackData: [], auditLogData: [],
+      saveCacheToLocal: () => {}, updateNetworkStatus: () => {}, renderTransactionsForActiveSheet: () => {},
+      supabaseClient: {
+        from: (tbl) => ({
+          insert: (p) => mkBatchChain(tbl, 'insert', p),
+          update: (p) => mkBatchChain(tbl, 'update', p),
+          upsert: (p) => mkBatchChain(tbl, 'upsert', p),
+          delete: () => mkBatchChain(tbl, 'delete', null)
+        })
+      }
+    };
+    vm.createContext(batchSandbox);
+    vm.runInContext(outboxCode, batchSandbox);
+    await batchSandbox.syncBatchedItems('INSERT_TRANSACTION', [
+      { payload: { transaction: { customer: 'A' }, masterUpdate: { id: 10, newStockQty: 5 } } },
+      { payload: { transaction: { customer: 'B' }, masterUpdate: { id: 10, newStockQty: 3 } } }
+    ]);
+    assert.strictEqual(batchCalls.some(c => c.tbl === 'master' && c.op === 'update' && c.payload.stock_qty === 3), true, 'Batched INSERT_TRANSACTION must sync latest masterUpdate');
+
+    batchCalls.length = 0;
+    await batchSandbox.syncBatchedItems('DELETE_TRANSACTION', [
+      { payload: { id: 'trx_offline_1', masterRestore: { id: 10, stock_qty: 9 } } },
+      { payload: { id: 501, masterRestore: { id: 10, stock_qty: 10 }, invSync: { action: 'delete', inv: { id: 701 } } } }
+    ]);
+    const delTrxCall = batchCalls.find(c => c.tbl === 'transactions' && c.op === 'delete');
+    assert.deepStrictEqual(delTrxCall.in, ['id', [501]], 'Batched DELETE_TRANSACTION must skip trx_ offline IDs');
+    assert.strictEqual(batchCalls.some(c => c.tbl === 'master' && c.op === 'update' && c.payload.stock_qty === 10), true, 'Batched DELETE_TRANSACTION must restore master stock');
+    assert.strictEqual(batchCalls.some(c => c.tbl === 'invoices' && c.op === 'delete' && c.eq && c.eq[1] === 701), true, 'Batched DELETE_TRANSACTION must sync invSync');
+
+    console.log('PASSED [OK]');
+    passedTests++;
+  } catch (err) {
+    console.log('FAILED [FAIL]');
+    console.error(`  Error: ${err.message}\n  Stack: ${err.stack}`);
+    process.exitCode = 1;
+  }
+
+  // TEST 29: Verify Atomic Stock RPCs, Stock Card/Opname, Supplier PO, Partial Payments, Realtime & Auth Reset Upgrades
+  totalTests++;
+  process.stdout.write(`TEST ${totalTests}: Verify Atomic Stock RPCs, Stock Opname, Supplier PO, Partial Payments & Realtime Sync ... `);
+  try {
+    const assert = require('assert');
+    const vm = require('vm');
+    const outboxCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '04-outbox.js'), 'utf8');
+    const authCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '06-auth.js'), 'utf8');
+    const masterCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '09-master.js'), 'utf8');
+    const trxCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '11-transactions.js'), 'utf8');
+    const printerCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '16-printer.js'), 'utf8');
+    const upgSql = fs.readFileSync(path.join(rootDir, 'database', 'erp_feature_upgrades.sql'), 'utf8');
+    const secAuthSql = fs.readFileSync(path.join(rootDir, 'database', 'rpc_secure_auth.sql'), 'utf8');
+    const htmlCode = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+    const swCode = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+
+    // 1. SQL & HTML contracts
+    assert.strictEqual(upgSql.includes('CREATE OR REPLACE FUNCTION adjust_master_stock'), true);
+    assert.strictEqual(upgSql.includes('CREATE OR REPLACE FUNCTION adjust_repack_stock'), true);
+    assert.strictEqual(upgSql.includes('CREATE TABLE IF NOT EXISTS stock_movements'), true);
+    assert.strictEqual(upgSql.includes('CREATE TABLE IF NOT EXISTS purchase_orders'), true);
+    assert.strictEqual(upgSql.includes('CREATE TABLE IF NOT EXISTS invoice_payments'), true);
+    assert.strictEqual(upgSql.includes('CREATE TABLE IF NOT EXISTS master_batches'), true);
+    assert.strictEqual(secAuthSql.includes('CREATE OR REPLACE FUNCTION change_user_password'), true);
+    assert.strictEqual(secAuthSql.includes('CREATE OR REPLACE FUNCTION admin_reset_user_password'), true);
+    assert.strictEqual(htmlCode.includes('id="stock-opname-modal"'), true);
+    assert.strictEqual(htmlCode.includes('id="modal-invoice-payment"'), true);
+    assert.strictEqual(htmlCode.includes('id="modal-server-archive"'), true);
+    assert.strictEqual(htmlCode.includes('id="po-form"'), true);
+    assert.strictEqual(swCode.includes('snackloop-cache-v39'), true);
+    assert.strictEqual(authCode.includes('admin_reset_user_password'), true);
+    assert.strictEqual(outboxCode.includes("table: 'expenses'") && outboxCode.includes("table: 'purchase_orders'"), true);
+
+    // 2. Atomic Stock Delta RPC vs fallback REST test
+    const rpcCalls = [];
+    const restCalls = [];
+    let rpcShouldFail = false;
+    const stockSandbox = {
+      console, Promise, Array, Object, String, Number, Boolean, Date, Math, Set, Map, JSON,
+      setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
+      navigator: { onLine: true }, window: { addEventListener: () => {} },
+      document: { addEventListener: () => {}, getElementById: () => null },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      invoiceData: [], transactionData: {}, repackData: [], auditLogData: [],
+      supabaseClient: {
+        rpc: async (name, args) => {
+          rpcCalls.push({ name, args });
+          if (rpcShouldFail) return { data: null, error: { message: 'missing rpc' } };
+          return { data: { success: true, stock_qty: 8 }, error: null };
+        },
+        from: (tbl) => ({
+          update: (p) => ({ eq: (c, v) => { restCalls.push({ tbl, p, c, v }); return Promise.resolve({ error: null }); } })
+        })
+      }
+    };
+    vm.createContext(stockSandbox);
+    vm.runInContext(outboxCode, stockSandbox);
+    await stockSandbox.syncMasterStockDeltaCloud(10, -2, 8);
+    assert.strictEqual(rpcCalls.some(c => c.name === 'adjust_master_stock' && c.args.p_delta === -2), true, 'Must invoke adjust_master_stock RPC first');
+    assert.strictEqual(restCalls.length, 0, 'Must skip absolute REST update when atomic RPC succeeds');
+
+    rpcShouldFail = true;
+    await stockSandbox.syncMasterStockDeltaCloud(10, -2, 8);
+    assert.strictEqual(restCalls.some(c => c.tbl === 'master' && c.p.stock_qty === 8), true, 'Must fall back to REST update when RPC absent');
+
+    // 3. Kartu Stok, Batch FEFO consumption & Stok Opname VM test
+    const opnameInputs = {
+      'opname-phys-1': { value: '12', getAttribute: () => '15' },
+      'opname-note-1': { value: '3 pcs melempem' }
+    };
+    const mDispatches = [];
+    const masterSandbox = {
+      console, Promise, Array, Object, String, Number, Boolean, Date, Math, JSON, parseInt,
+      currentRole: 'admin_gudang', currentUser: 'gudang_budi',
+      masterData: [{ id: 1, name: 'Basreng', source: 'Agen A', stock_qty: 15, expiry_date: '2027-02-01' }],
+      stockMovementsData: [],
+      masterBatchesData: [
+        { id: 101, master_id: 1, batch_code: 'B-OLD', expiry_date: '2026-12-25', initial_qty: 5, remaining_qty: 5 },
+        { id: 102, master_id: 1, batch_code: 'B-NEW', expiry_date: '2027-02-01', initial_qty: 10, remaining_qty: 10 }
+      ],
+      transactionData: {}, customerData: [], priceHistoryData: [], invoiceData: [],
+      window: { addEventListener: () => {} },
+      document: { getElementById: (id) => opnameInputs[id] || null, addEventListener: () => {} },
+      getCleanNumber: () => 0,
+      getLocalDateStr: () => '2026-12-14',
+      saveCacheToLocal: () => {},
+      logAuditActivity: () => {},
+      showNotification: () => {},
+      openModalById: () => {},
+      closeModalById: () => {},
+      renderMaster: () => {},
+      renderDropdowns: () => {},
+      syncMasterStockDeltaCloud: async () => {},
+      dispatchMutation: (item) => { mDispatches.push(item); }
+    };
+    vm.createContext(masterSandbox);
+    vm.runInContext(masterCode, masterSandbox);
+    masterSandbox.consumeMasterBatchesFefo(1, 7);
+    assert.strictEqual(masterSandbox.masterBatchesData[0].remaining_qty, 0, 'FEFO must consume earliest batch completely');
+    assert.strictEqual(masterSandbox.masterBatchesData[1].remaining_qty, 8, 'FEFO must deduct remainder from next batch');
+    await masterSandbox.saveStockOpname();
+    assert.strictEqual(masterSandbox.masterData[0].stock_qty, 12, 'Opname must update master stock_qty to 12');
+    assert.strictEqual(masterSandbox.stockMovementsData[0].movement_type, 'OPNAME');
+    assert.strictEqual(masterSandbox.stockMovementsData[0].delta_qty, -3, 'Opname delta must be -3');
+
+    // 4. Cicilan Invoice (Partial Payment) + Dashboard Reconciliation + Thermal Text VM test
+    const uiUtilsCode = fs.readFileSync(path.join(rootDir, 'src', 'modules', '03-ui-utils.js'), 'utf8');
+    const payValues = {
+      'pay-inv-id': '801', 'pay-inv-amount': '100.000', 'pay-inv-date': '2026-12-14',
+      'pay-inv-method': 'Transfer', 'pay-inv-notes': 'DP Termin 1'
+    };
+    const payEl = (id) => ({ value: payValues[id] || '', innerText: '', className: '', style: {}, classList: { add: () => {}, remove: () => {}, toggle: () => {} } });
+    const dashTexts = {};
+    const paySandbox = {
+      console, Promise, Array, Object, String, Number, Boolean, Date, Math, Set, Map, JSON, parseInt, parseFloat, isNaN,
+      MONTH_NAMES: ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'],
+      currentRole: 'super_admin', currentUser: 'admin', currentLanguage: 'id', activeMonthSheet: 'Des 2026', currentDashboardTimeFilter: 'all',
+      appSettings: { businessName: 'SnackLoop ERP', bankAccount: 'BCA 123' },
+      masterData: [], repackData: [], customerData: [], expenseData: [], auditLogData: [], invoicePaymentsData: [],
+      invoiceData: [{ id: 801, invoice_number: 'INV-PARTIAL-1', date: '2026-12-14', customer_name: 'Toko Jaya', total_amount: 300000, paid_amount: 0, status: 'Tempo' }],
+      transactionData: {
+        'Des 2026': [{ id: 901, monthKey: 'Des 2026', date: '2026-12-14', customer: 'Toko Jaya', itemName: 'Snack', qty: 10, buy: 20000, sell: 30000, totalModal: 200000, totalSell: 300000, status: 'Tempo', profitPerItem: 10000, notes: 'Invoice: INV-PARTIAL-1' }]
+      },
+      window: { addEventListener: () => {} },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        getElementById: (id) => {
+          if (id in payValues) return payEl(id);
+          if (['stat-Pendapatan', 'stat-Hutang', 'stat-Keuntungan', 'stat-expense'].includes(id)) {
+            if (!dashTexts[id]) dashTexts[id] = { innerText: '', className: '' };
+            return dashTexts[id];
+          }
+          return null;
+        },
+        addEventListener: () => {}, querySelectorAll: () => [], body: { appendChild() {} }, createElement: () => payEl('')
+      },
+      getCleanNumber: (id) => Number(String(payValues[id] || '0').replace(/\./g, '')) || 0,
+      getLocalDateStr: () => '2026-12-14',
+      getAllTransactions: () => Object.values(paySandbox.transactionData).flat(),
+      dispatchMutation: () => {},
+      saveCacheToLocal: () => {},
+      supabaseClient: { from: () => ({ insert: () => Promise.resolve({ error: null }), update: () => ({ eq: () => Promise.resolve({ error: null }) }) }) }
+    };
+    vm.createContext(paySandbox);
+    vm.runInContext(uiUtilsCode + '\n' + trxCode + '\n' + printerCode, paySandbox);
+    ['renderInvoicesTable', 'renderTransactionsForActiveSheet', 'renderFinancialChart', 'renderCustomer', 'logAuditActivity', 'closeModalById', 'showNotification'].forEach(fn => {
+      paySandbox[fn] = () => {};
+    });
+    paySandbox.renderNumberFlow = (el, val) => { el.innerText = 'Rp ' + val.toLocaleString('id-ID'); };
+
+    await paySandbox.saveInvoicePayment();
+    assert.strictEqual(paySandbox.invoiceData[0].status, 'Sebagian', 'Partial payment must set invoice status to Sebagian');
+    assert.strictEqual(paySandbox.invoiceData[0].paid_amount, 100000);
+    assert.strictEqual(paySandbox.getInvoiceRemainingAmount(paySandbox.invoiceData[0]), 200000);
+    assert.strictEqual(paySandbox.invoicePaymentsData.length, 1);
+
+    paySandbox.updateDashboard();
+    assert.strictEqual(dashTexts['stat-Pendapatan'].innerText, 'Rp 100.000', 'Dashboard cash-in must include partial payment Rp 100.000');
+    assert.strictEqual(dashTexts['stat-Hutang'].innerText, 'Rp 200.000', 'Dashboard Piutang must deduct partial payment to Rp 200.000');
+
+    const receiptStr = paySandbox.buildThermalReceiptText({
+      noNota: 'INV-PARTIAL-1', date: '2026-12-14', customer: 'Toko Jaya', status: 'Sebagian', paidAmount: 100000,
+      items: [{ name: 'Snack', qty: 10, sell: 30000 }], grandTotal: 300000
+    });
+    assert.strictEqual(receiptStr.includes('TERBAYAR : Rp 100.000') && receiptStr.includes('SISA     : Rp 200.000'), true);
+
+    payValues['pay-inv-amount'] = '200.000';
+    await paySandbox.saveInvoicePayment();
+    assert.strictEqual(paySandbox.invoiceData[0].status, 'Lunas', 'Final installment must flip invoice to Lunas');
+    assert.strictEqual(paySandbox.transactionData['Des 2026'][0].status, 'Lunas', 'Final installment must mark linked trx Lunas');
+
+    console.log('PASSED [OK]');
+    passedTests++;
+  } catch (err) {
+    console.log('FAILED [FAIL]');
+    console.error(`  Error: ${err.message}\n  Stack: ${err.stack}`);
+    process.exitCode = 1;
+  }
+
   console.log(`\nResults: ${passedTests}/${totalTests} tests passed.`);
   if (process.exitCode) {
     console.error('Test suite failed!');
